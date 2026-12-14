@@ -1,0 +1,3 @@
+Coloque aqui os arquivos oficiais dos logos (FAPES e INMA), em SVG ou PNG.
+A Cláusula 11ª do Termo de Outorga exige o logo da FAPES em lugar visível.
+Depois de adicionar os arquivos, troque os textos "Apoio: FAPES" e "Execução: INMA" do index.html pelas imagens.

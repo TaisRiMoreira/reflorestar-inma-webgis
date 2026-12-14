@@ -1,0 +1,658 @@
+import maplibregl from "maplibre-gl";
+import "maplibre-gl/dist/maplibre-gl.css";
+import { Protocol } from "pmtiles";
+import { fromUrl } from "geotiff";
+import proj4 from "proj4";
+import "./estilo.css";
+
+// ---------------------------------------------------------------------------- constantes
+// Site estático: as camadas são arquivos num repositório de dados (scripts/21_exportar_site.py). PMTiles para ver
+// (polígonos e tiles coloridos da biomassa), COG para o valor do pixel clicado. VITE_DADOS_URL = endereço do
+// repositório no build de publicação; vazio = /dados-web, servido pelo nginx local.
+const DADOS = new URL(import.meta.env.VITE_DADOS_URL || `${import.meta.env.BASE_URL}dados-web`, window.location.href)
+  .href.replace(/\/$/, "");
+const UTM24S = "+proj=utm +zone=24 +south +ellps=GRS80 +units=m +no_defs"; // SIRGAS 2000 / UTM 24S (EPSG:31984), grade dos COGs
+const ZOOM_POLIGONOS = 9;
+const ZOOM_CONTORNO = 12; // ≈ 1:75.000: daqui para dentro, contorno escuro (como no estilo do GeoServer)
+const PADDING_ESTADO = window.matchMedia("(max-width: 800px)").matches
+  ? { top: 20, bottom: 210, left: 20, right: 20 }
+  : { top: 24, bottom: 24, left: 230, right: 24 }; // a legenda ocupa o canto inferior esquerdo // abaixo disso o mapa mostra a área por município; acima, os polígonos
+const CAMPOS_CSV = [
+  "cod_feicao", "cod_contrato", "edital", "coorte", "grupo_analise", "poligono", "modalidade",
+  "modalidade_rotulo", "grupo_modalidade", "tipo_efeito", "status", "area_ha", "cd_mun", "nm_mun",
+];
+
+// Biomassa (modelo v2): mesmas rampas dos SLDs do GeoServer (webgis/geoserver/estilos/), já aplicadas nos tiles
+const BIO_ANOS = [2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025];
+const BIO_TENDENCIA = "tendencia_2016_2025";
+const RAMPA_BIO = [[0, "#f7fcf5"], [20, "#d9f0d3"], [40, "#a6dba0"], [60, "#74c476"], [80, "#41ab5d"], [100, "#238b45"], [125, "#00441b"]];
+const RAMPA_TEND = [[-4, "#9e1f20"], [-2, "#ec4647"], [-1, "#efefef"], [1.5, "#efefef"], [2.5, "#257de0"], [4, "#0e3d7e"]];
+const RUIDO_TEND = [-1, 1.5]; // faixa que o teste de estabilidade mostrou ser ruído num pixel de pasto
+
+const nf0 = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 0 });
+const nf1 = new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const ha = (v) => (v >= 100 ? nf0.format(v) : nf1.format(v));
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const $ = (id) => document.getElementById(id);
+
+// ---------------------------------------------------------------------------- estado
+let R; // resumo_filtros.json + índices
+let mapa;
+let popup;
+let classes = []; // limites da classificação do mapa por município
+let mapaPronto = false; // isStyleLoaded() fica falso enquanto a fonte GeoJSON carrega; por isso a marcação própria
+const estado = { modalidades: new Set(), coortes: new Set(), status: new Set(), municipio: "" };
+const bio = { ligado: false, modo: "ano", ano: BIO_ANOS[BIO_ANOS.length - 1], opacidade: 0.85 };
+const camadaBio = () => (bio.modo === "ano" ? `biomassa_${bio.ano}` : BIO_TENDENCIA);
+const chaveCoorte = (c) => (c === null || c === undefined ? "ind" : String(c));
+maplibregl.addProtocol("pmtiles", new Protocol().tile);
+
+// ---------------------------------------------------------------------------- início
+async function iniciar() {
+  const [resumo, municipios] = await Promise.all([
+    fetch("dados/resumo_filtros.json").then((r) => r.json()),
+    fetch("dados/municipios_es.geojson").then((r) => r.json()),
+  ]);
+  R = resumo;
+  R.i = Object.fromEntries(R.colunas.map((c, k) => [c, k]));
+  R.grupoDe = Object.fromEntries(R.modalidades.map((m) => [m.id, m.grupo]));
+  R.grupo = Object.fromEntries(R.grupos.map((g) => [g.id, g]));
+  R.temIndeterminado = R.linhas.some((l) => l[R.i.coorte] === null);
+  R.opcoesCoorte = [...R.coortes.map(String), ...(R.temIndeterminado ? ["ind"] : [])];
+  municipios.features.forEach((f, k) => (f.id = k));
+  R.idMun = Object.fromEntries(municipios.features.map((f) => [f.properties.cd_mun, f.id]));
+  R.municipiosGeo = municipios;
+
+  restaurarFiltros();
+  montarFiltros();
+  montarMapa(municipios);
+  ligarInterface();
+}
+
+function restaurarFiltros() {
+  estado.modalidades = new Set(R.modalidades.map((m) => m.id));
+  estado.coortes = new Set(R.opcoesCoorte);
+  estado.status = new Set(R.status);
+  estado.municipio = "";
+}
+
+// ---------------------------------------------------------------------------- filtros
+function montarFiltros() {
+  const sel = $("municipio");
+  for (const m of R.municipios) sel.add(new Option(m.nm, m.cd));
+
+  // Modalidades agrupadas pela cor do mapa
+  const caixaMod = $("filtro-modalidade");
+  caixaMod.innerHTML = R.grupos.map((g) => `
+    <div class="grupo-mod">
+      <label class="opcao grupo-rotulo">
+        <input type="checkbox" data-grupo="${g.id}" />
+        <span class="amostra" style="background:${g.cor}"></span>${esc(g.rotulo)}
+      </label>
+      ${R.modalidades.filter((m) => m.grupo === g.id).map((m) => `
+        <label class="opcao sub"><input type="checkbox" data-modalidade="${m.id}" />${esc(m.rotulo)}</label>`).join("")}
+    </div>`).join("") + atalhos("modalidades");
+
+  $("filtro-coorte").innerHTML = R.opcoesCoorte.map((c) => `
+    <label class="chip"><input type="checkbox" data-coorte="${c}" /><span>${c === "ind" ? "Indeterminado" : c}</span></label>`).join("")
+    + atalhos("coortes");
+
+  $("filtro-status").innerHTML = R.status.map((s) => `
+    <label class="opcao"><input type="checkbox" data-status="${esc(s)}" />${esc(s)}</label>`).join("") + atalhos("status");
+
+  document.querySelector(".painel").addEventListener("change", (ev) => {
+    const t = ev.target;
+    if (t.dataset.modalidade) alternar(estado.modalidades, t.dataset.modalidade, t.checked);
+    else if (t.dataset.grupo) {
+      for (const m of R.grupo[t.dataset.grupo].modalidades) alternar(estado.modalidades, m, t.checked);
+    } else if (t.dataset.coorte) alternar(estado.coortes, t.dataset.coorte, t.checked);
+    else if (t.dataset.status) alternar(estado.status, t.dataset.status, t.checked);
+    else if (t.id === "municipio") {
+      estado.municipio = t.value;
+      enquadrarMunicipio();
+    } else return;
+    atualizar();
+  });
+  document.querySelector(".painel").addEventListener("click", (ev) => {
+    const a = ev.target.closest("[data-atalho]");
+    if (!a) return;
+    const [conjunto, acao] = a.dataset.atalho.split(":");
+    const todos = { modalidades: R.modalidades.map((m) => m.id), coortes: R.opcoesCoorte, status: R.status }[conjunto];
+    estado[conjunto] = new Set(acao === "todos" ? todos : []);
+    atualizar();
+  });
+  $("limpar").addEventListener("click", () => {
+    restaurarFiltros();
+    enquadrarMunicipio();
+    atualizar();
+  });
+}
+
+const atalhos = (conjunto) => `<div class="atalhos">
+  <button class="link" data-atalho="${conjunto}:todos">Todos</button> ·
+  <button class="link" data-atalho="${conjunto}:nenhum">Nenhum</button></div>`;
+
+function alternar(conjunto, valor, ligado) {
+  if (ligado) conjunto.add(valor);
+  else conjunto.delete(valor);
+}
+
+function sincronizarCaixas() {
+  document.querySelectorAll("[data-modalidade]").forEach((c) => (c.checked = estado.modalidades.has(c.dataset.modalidade)));
+  document.querySelectorAll("[data-grupo]").forEach((c) => {
+    const mods = R.grupo[c.dataset.grupo].modalidades;
+    const n = mods.filter((m) => estado.modalidades.has(m)).length;
+    c.checked = n === mods.length;
+    c.indeterminate = n > 0 && n < mods.length;
+  });
+  document.querySelectorAll("[data-coorte]").forEach((c) => (c.checked = estado.coortes.has(c.dataset.coorte)));
+  document.querySelectorAll("[data-status]").forEach((c) => (c.checked = estado.status.has(c.dataset.status)));
+  $("municipio").value = estado.municipio;
+}
+
+// Filtro dos polígonos (expressão do MapLibre), equivalente ao filtro aplicado no resumo
+const nadaSelecionado = () => !estado.modalidades.size || !estado.coortes.size || !estado.status.size;
+function filtroPoligonos() {
+  if (nadaSelecionado()) return ["==", 1, 0];
+  const partes = [];
+  if (estado.modalidades.size < R.modalidades.length) {
+    partes.push(["in", ["get", "modalidade"], ["literal", [...estado.modalidades]]]);
+  }
+  if (estado.coortes.size < R.opcoesCoorte.length) {
+    const anos = [...estado.coortes].filter((c) => c !== "ind").map(Number);
+    partes.push(["case", ["has", "coorte"], ["in", ["to-number", ["get", "coorte"]], ["literal", anos]], estado.coortes.has("ind")]);
+  }
+  if (estado.status.size < R.status.length) partes.push(["in", ["get", "status"], ["literal", [...estado.status]]]);
+  if (estado.municipio) partes.push(["==", ["get", "cd_mun"], estado.municipio]);
+  return partes.length ? ["all", ...partes] : null;
+}
+
+// O mesmo filtro, nos atributos de um polígono (download filtrado)
+const passaFiltro = (p) => estado.modalidades.has(p.modalidade)
+  && estado.coortes.has(chaveCoorte(p.coorte))
+  && estado.status.has(p.status)
+  && (!estado.municipio || p.cd_mun === estado.municipio);
+
+function linhasFiltradas() {
+  const i = R.i;
+  return R.linhas.filter((l) =>
+    estado.modalidades.has(l[i.modalidade])
+    && estado.coortes.has(chaveCoorte(l[i.coorte]))
+    && estado.status.has(l[i.status])
+    && (!estado.municipio || l[i.cd_mun] === estado.municipio));
+}
+
+// ---------------------------------------------------------------------------- mapa
+const fonteBio = () => ({
+  type: "raster", url: `pmtiles://${DADOS}/${camadaBio()}.pmtiles`, tileSize: 256,
+  attribution: "Biomassa: projeto FAPES 13/2025 (INMA)",
+});
+
+// Polígonos: cor do grupo com contorno escuro de perto; de longe, contorno na cor do grupo para os polígonos
+// pequenos não sumirem. Com a biomassa ligada, só o contorno (halo branco + traço escuro).
+const CAMADAS_POLIGONOS = ["refl-preenchimento", "refl-contorno-grupo", "refl-halo", "refl-contorno"];
+const aparecer = (max) => ["interpolate", ["linear"], ["zoom"], ZOOM_POLIGONOS - 0.5, 0, ZOOM_POLIGONOS + 0.5, max];
+const corGrupo = () => ["match", ["get", "grupo_modalidade"], ...R.grupos.flatMap((g) => [g.id, g.cor]), "#999999"];
+
+function adicionarPoligonos() {
+  mapa.addSource("reflorestar", {
+    type: "vector", url: `pmtiles://${DADOS}/reflorestar.pmtiles`,
+    attribution: "Polígonos: Programa Reflorestar (SEAMA)",
+  });
+  const base = { source: "reflorestar", "source-layer": "reflorestar", minzoom: ZOOM_POLIGONOS - 0.5 };
+  mapa.addLayer({ ...base, id: "refl-preenchimento", type: "fill", paint: { "fill-color": corGrupo() } }, "mun-contorno");
+  mapa.addLayer({ ...base, id: "refl-contorno-grupo", type: "line", maxzoom: ZOOM_CONTORNO,
+    paint: { "line-color": corGrupo(), "line-width": 1.2 } }, "mun-contorno");
+  mapa.addLayer({ ...base, id: "refl-halo", type: "line",
+    paint: { "line-color": "#ffffff", "line-width": 2.4, "line-opacity": 0.9 } }, "mun-contorno");
+  mapa.addLayer({ ...base, id: "refl-contorno", type: "line", paint: { "line-color": "#191919" } }, "mun-contorno");
+  estiloPoligonos();
+}
+
+function estiloPoligonos() {
+  const so = bio.ligado;
+  mapa.setPaintProperty("refl-preenchimento", "fill-opacity", so ? 0
+    : ["interpolate", ["linear"], ["zoom"], ZOOM_POLIGONOS - 0.5, 0, ZOOM_POLIGONOS + 0.5, 1, ZOOM_CONTORNO - 0.5, 1, ZOOM_CONTORNO, 0.85]);
+  mapa.setLayoutProperty("refl-contorno-grupo", "visibility", so ? "none" : "visible");
+  mapa.setPaintProperty("refl-contorno-grupo", "line-opacity", aparecer(1));
+  mapa.setLayoutProperty("refl-halo", "visibility", so ? "visible" : "none");
+  mapa.setPaintProperty("refl-contorno", "line-width", so ? 1.1 : 0.6);
+  mapa.setPaintProperty("refl-contorno", "line-opacity", so ? aparecer(1)
+    : ["step", ["zoom"], 0, ZOOM_CONTORNO, 0.6]);
+}
+
+function montarMapa(municipios) {
+  mapa = new maplibregl.Map({
+    container: "mapa",
+    style: {
+      version: 8,
+      sources: {
+        osm: {
+          type: "raster", tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"], tileSize: 256, maxzoom: 19,
+          attribution: '© colaboradores do <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+        },
+      },
+      layers: [{ id: "osm", type: "raster", source: "osm", paint: { "raster-saturation": -0.35 } }],
+    },
+    bounds: R.bbox,
+    fitBoundsOptions: { padding: PADDING_ESTADO },
+    attributionControl: { compact: true },
+  });
+  mapa.addControl(new maplibregl.NavigationControl({ visualizePitch: false }), "top-right");
+  mapa.addControl(new maplibregl.ScaleControl({ unit: "metric" }), "bottom-right");
+
+  mapa.on("load", () => {
+    camadaBioAtual = camadaBio();
+    mapa.addSource("biomassa", fonteBio());
+    mapa.addLayer({
+      id: "biomassa", type: "raster", source: "biomassa", layout: { visibility: "none" },
+      paint: { "raster-opacity": bio.opacidade, "raster-fade-duration": 0, "raster-resampling": "nearest" },
+    });
+    mapa.addSource("municipios", { type: "geojson", data: municipios });
+    mapa.addLayer({
+      id: "mun-preenchimento", type: "fill", source: "municipios",
+      paint: {
+        "fill-color": ["to-color", ["coalesce", ["feature-state", "cor"], "rgba(0,0,0,0)"]],
+        "fill-opacity": ["interpolate", ["linear"], ["zoom"], 7, 0.85, ZOOM_POLIGONOS, 0.3, ZOOM_POLIGONOS + 1.5, 0],
+      },
+    });
+    mapa.addLayer({
+      id: "mun-contorno", type: "line", source: "municipios",
+      paint: {
+        "line-color": "#666666",
+        "line-width": ["case",
+          ["boolean", ["feature-state", "selecionado"], false], 2.5,
+          ["boolean", ["feature-state", "hover"], false], 2, 0.6],
+        "line-opacity": 0.85,
+      },
+    });
+    adicionarPoligonos();
+    mapaPronto = true;
+    atualizar();
+  });
+  mapa.on("error", (e) => console.error("MapLibre:", e.error?.message ?? e));
+  // quando os blocos de uma camada de biomassa recém-criada terminam de chegar, o mapa nem sempre se redesenha sozinho
+  mapa.on("sourcedata", (e) => {
+    if (e.sourceId === "biomassa" && e.isSourceLoaded) mapa.triggerRepaint();
+  });
+
+  let hoverId = null;
+  const dica = $("dica");
+  mapa.on("mousemove", "mun-preenchimento", (e) => {
+    if (mapa.getZoom() >= ZOOM_POLIGONOS) return esconderDica();
+    const f = e.features[0];
+    if (hoverId !== null && hoverId !== f.id) mapa.setFeatureState({ source: "municipios", id: hoverId }, { hover: false });
+    hoverId = f.id;
+    mapa.setFeatureState({ source: "municipios", id: hoverId }, { hover: true });
+    const v = R.porMun?.get(f.properties.cd_mun);
+    dica.innerHTML = `<strong>${esc(f.properties.nm_mun)}</strong><br>${v ? `${ha(v.area)} ha · ${nf0.format(v.n)} polígonos` : "Sem área apoiada na seleção"}`;
+    dica.style.left = `${e.point.x + 14}px`;
+    dica.style.top = `${e.point.y + 14}px`;
+    dica.hidden = false;
+    mapa.getCanvas().style.cursor = "pointer";
+  });
+  const esconderDica = () => {
+    if (hoverId !== null) mapa.setFeatureState({ source: "municipios", id: hoverId }, { hover: false });
+    hoverId = null;
+    dica.hidden = true;
+    mapa.getCanvas().style.cursor = "";
+  };
+  mapa.on("mouseleave", "mun-preenchimento", esconderDica);
+  mapa.on("movestart", () => (dica.hidden = true));
+  mapa.on("zoomend", desenharLegenda);
+
+  mapa.on("click", async (e) => {
+    const pixel = bio.ligado ? consultarBiomassa(e.lngLat) : Promise.resolve(null);
+    if (mapa.getZoom() >= ZOOM_POLIGONOS) {
+      const feats = consultarPoligonos(e.point);
+      const valor = await pixel;
+      if (feats.length || valor !== null) return mostrarPopup(e.lngLat, htmlPixel(valor) + (feats.length ? htmlPoligonos(feats) : ""));
+    }
+    const f = mapa.queryRenderedFeatures(e.point, { layers: ["mun-preenchimento"] })[0];
+    const valor = await pixel;
+    if (f || valor !== null) mostrarPopup(e.lngLat, htmlPixel(valor) + (f ? htmlMunicipio(f.properties) : ""));
+  });
+}
+
+function mostrarPopup(lngLat, html) {
+  popup?.remove();
+  popup = new maplibregl.Popup({ maxWidth: "320px" }).setLngLat(lngLat).setHTML(html).addTo(mapa);
+}
+
+// Polígonos sob o clique (até 5, sem repetir o polígono que os tiles cortaram em pedaços)
+function consultarPoligonos(pt) {
+  if (nadaSelecionado()) return [];
+  const m = 4;
+  const feats = mapa.queryRenderedFeatures([[pt.x - m, pt.y - m], [pt.x + m, pt.y + m]], { layers: ["refl-preenchimento"] });
+  const vistos = new Map();
+  for (const f of feats) if (!vistos.has(f.properties.cod_feicao)) vistos.set(f.properties.cod_feicao, f);
+  return [...vistos.values()].slice(0, 5);
+}
+
+// Valor do pixel de 30 m da camada de biomassa ligada, lido do COG (o navegador baixa só o bloco do pixel)
+const cogs = new Map();
+function imagemCog(nome) {
+  if (!cogs.has(nome)) {
+    const p = fromUrl(`${DADOS}/cog/${nome}.tif`).then((t) => t.getImage());
+    p.catch(() => cogs.delete(nome));
+    cogs.set(nome, p);
+  }
+  return cogs.get(nome);
+}
+
+async function consultarBiomassa({ lng, lat }) {
+  try {
+    const img = await imagemCog(camadaBio());
+    const [x, y] = proj4("EPSG:4326", UTM24S, [lng, lat]);
+    const [ox, oy] = img.getOrigin();
+    const [rx, ry] = img.getResolution();
+    const col = Math.floor((x - ox) / rx);
+    const lin = Math.floor((y - oy) / ry);
+    if (col < 0 || lin < 0 || col >= img.getWidth() || lin >= img.getHeight()) return "sem";
+    const [v] = await img.readRasters({ window: [col, lin, col + 1, lin + 1], interleave: true });
+    return Number.isFinite(v) ? v : "sem";
+  } catch (erro) {
+    console.error("Biomassa:", erro);
+    return null;
+  }
+}
+
+function htmlPixel(v) {
+  if (v === null) return "";
+  if (v === "sem") return `<div class="popup popup-pixel"><p class="nota">Sem estimativa de biomassa neste ponto (área urbana, água, mineração ou afloramento).</p></div>`;
+  if (bio.modo === "ano") {
+    return `<div class="popup popup-pixel"><div class="popup-titulo">Biomassa ${bio.ano}: ${nf1.format(v)} Mg/ha</div>
+      <p class="nota">Pixel de 30 m · ≈ ${nf1.format(v * 0.47)} t de carbono por hectare · erro típico de ±25 Mg/ha</p></div>`;
+  }
+  const ruido = v >= RUIDO_TEND[0] && v <= RUIDO_TEND[1];
+  return `<div class="popup popup-pixel"><div class="popup-titulo">Tendência 2016–2025: ${v > 0 ? "+" : ""}${nf1.format(v)} Mg/ha por ano</div>
+    <p class="nota">${ruido ? "Dentro da faixa de ruído de um pixel isolado." : "Pixel de 30 m; compare com a vizinhança antes de concluir."}</p></div>`;
+}
+
+function htmlPoligonos(feats) {
+  return `<div class="popup">${feats.map(({ properties: p }) => `
+    <div class="popup-item">
+      <div class="popup-titulo"><span class="amostra" style="background:${R.grupo[p.grupo_modalidade]?.cor ?? "#999"}"></span>${esc(p.modalidade_rotulo)}</div>
+      <dl>
+        <dt>Grupo</dt><dd>${esc(p.grupo_modalidade_rotulo)}</dd>
+        <dt>Edital</dt><dd>${esc(p.edital)}</dd>
+        <dt>Situação</dt><dd>${esc(p.status)}</dd>
+        <dt>Área</dt><dd>${nf1.format(p.area_ha)} ha</dd>
+        <dt>Município</dt><dd>${esc(p.nm_mun)}</dd>
+        <dt>Código</dt><dd class="codigo">${esc(p.cod_feicao)}</dd>
+      </dl>
+    </div>`).join("")}</div>`;
+}
+
+function htmlMunicipio(props) {
+  const v = R.porMun.get(props.cd_mun);
+  if (!v) return `<div class="popup"><div class="popup-titulo">${esc(props.nm_mun)}</div><p>Sem área apoiada na seleção atual.</p></div>`;
+  const pct = (100 * v.area) / props.area_mun_ha;
+  const linhas = R.grupos.map((g) => `<dt><span class="amostra" style="background:${g.cor}"></span>${esc(g.rotulo)}</dt>
+    <dd>${ha(v.grupos[g.id] ?? 0)} ha</dd>`).join("");
+  return `<div class="popup"><div class="popup-titulo">${esc(props.nm_mun)}</div>
+    <dl><dt>Área apoiada</dt><dd>${ha(v.area)} ha (${nf1.format(pct)}% do município)</dd>
+    <dt>Polígonos</dt><dd>${nf0.format(v.n)}</dd>${linhas}</dl>
+    <p class="nota">Aproxime o mapa para ver os polígonos.</p></div>`;
+}
+
+function enquadrarMunicipio() {
+  if (!mapaPronto) return;
+  for (const f of R.municipiosGeo.features) mapa.setFeatureState({ source: "municipios", id: f.id }, { selecionado: false });
+  if (!estado.municipio) return mapa.fitBounds(R.bbox, { padding: PADDING_ESTADO });
+  const f = R.municipiosGeo.features[R.idMun[estado.municipio]];
+  mapa.setFeatureState({ source: "municipios", id: f.id }, { selecionado: true });
+  const b = new maplibregl.LngLatBounds();
+  const visitar = (c) => (typeof c[0] === "number" ? b.extend(c) : c.forEach(visitar));
+  visitar(f.geometry.coordinates);
+  mapa.fitBounds(b, { padding: 40 });
+}
+
+// ---------------------------------------------------------------------------- atualização
+function atualizar() {
+  sincronizarCaixas();
+  const i = R.i;
+  const ls = linhasFiltradas();
+  const porMod = new Map();
+  const porMun = new Map();
+  let n = 0;
+  let area = 0;
+  for (const l of ls) {
+    n += l[i.n];
+    area += l[i.area_ha];
+    const m = porMod.get(l[i.modalidade]) ?? { n: 0, area: 0 };
+    m.n += l[i.n];
+    m.area += l[i.area_ha];
+    porMod.set(l[i.modalidade], m);
+    const g = R.grupoDe[l[i.modalidade]];
+    const u = porMun.get(l[i.cd_mun]) ?? { n: 0, area: 0, grupos: {} };
+    u.n += l[i.n];
+    u.area += l[i.area_ha];
+    u.grupos[g] = (u.grupos[g] ?? 0) + l[i.area_ha];
+    porMun.set(l[i.cd_mun], u);
+  }
+  R.porMun = porMun;
+
+  $("cartoes").innerHTML = `
+    <div class="cartao"><span class="valor">${nf0.format(n)}</span><span class="rotulo">polígonos</span></div>
+    <div class="cartao"><span class="valor">${ha(area)}</span><span class="rotulo">hectares</span></div>
+    <div class="cartao"><span class="valor">${nf0.format(porMun.size)}</span><span class="rotulo">municípios</span></div>`;
+
+  const max = Math.max(1, ...[...porMod.values()].map((v) => v.area));
+  $("barras").innerHTML = R.modalidades.map((m) => {
+    const v = porMod.get(m.id) ?? { n: 0, area: 0 };
+    const cor = R.grupo[m.grupo].cor;
+    return `<div class="barra" role="row" title="${esc(m.rotulo)}: ${ha(v.area)} ha em ${nf0.format(v.n)} polígonos">
+      <span class="barra-rotulo" role="cell">${esc(m.rotulo)}</span>
+      <span class="barra-trilho" role="cell"><span class="barra-valor" style="width:${(100 * v.area) / max}%;background:${cor}"></span></span>
+      <span class="barra-numero" role="cell">${ha(v.area)}</span>
+    </div>`;
+  }).join("");
+
+  // Mapa por município: quantis da área apoiada na seleção atual
+  const valores = [...porMun.values()].map((v) => v.area).filter((v) => v > 0).sort((a, b) => a - b);
+  const rampa = R.rampa_sequencial;
+  classes = [];
+  if (valores.length) {
+    for (let k = 1; k < rampa.length; k++) classes.push(valores[Math.floor((k * valores.length) / rampa.length)]);
+    classes = [...new Set(classes)].filter((c) => c > valores[0]);
+  }
+  const corDe = (v) => rampa[Math.min(rampa.length - 1, classes.filter((c) => v >= c).length + (rampa.length - 1 - classes.length))];
+  if (mapaPronto) {
+    for (const f of R.municipiosGeo.features) {
+      const v = porMun.get(f.properties.cd_mun);
+      mapa.setFeatureState({ source: "municipios", id: f.id }, { cor: v && v.area > 0 ? corDe(v.area) : null });
+    }
+    const filtro = filtroPoligonos();
+    for (const id of CAMADAS_POLIGONOS) if (mapa.getLayer(id)) mapa.setFilter(id, filtro);
+  }
+  R.valoresMun = valores;
+  R.corDe = corDe;
+  desenharLegenda();
+  desenharDownloads();
+}
+
+function desenharLegenda() {
+  if (!R) return;
+  const zoom = mapa?.getZoom() ?? 0;
+  const rampa = R.rampa_sequencial;
+  let faixas = "";
+  if (R.valoresMun?.length) {
+    const lims = [R.valoresMun[0], ...classes, R.valoresMun[R.valoresMun.length - 1]];
+    const usadas = rampa.slice(rampa.length - 1 - classes.length);
+    faixas = usadas.map((cor, k) => `<li><span class="amostra" style="background:${cor}"></span>${ha(lims[k])} – ${ha(lims[k + 1])}</li>`).join("");
+  }
+  const blocoMun = `<div class="legenda-bloco ${zoom >= ZOOM_POLIGONOS + 1 ? "apagado" : ""}">
+    <h4>Área apoiada por município (ha)</h4>
+    <ul>${faixas}<li><span class="amostra vazia"></span>Sem área apoiada</li></ul></div>`;
+  const blocoPol = `<div class="legenda-bloco ${zoom < ZOOM_POLIGONOS ? "apagado" : ""}">
+    <h4>Polígonos${zoom < ZOOM_POLIGONOS ? " (aproxime o mapa)" : ""}</h4>
+    <ul>${bio.ligado
+      ? `<li><span class="amostra vazia" style="box-shadow:inset 0 0 0 2px #191919"></span>Áreas apoiadas (só contorno; clique para ver a modalidade)</li>`
+      : R.grupos.map((g) => `<li><span class="amostra contorno" style="background:${g.cor}"></span>${esc(g.rotulo)}</li>`).join("")}</ul></div>`;
+  $("legenda").innerHTML = (bio.ligado ? blocoBiomassa() : blocoMun) + blocoPol;
+}
+
+function gradiente(rampa) {
+  const [a, b] = [rampa[0][0], rampa[rampa.length - 1][0]];
+  return `linear-gradient(to right, ${rampa.map(([v, c]) => `${c} ${((100 * (v - a)) / (b - a)).toFixed(1)}%`).join(", ")})`;
+}
+
+function blocoBiomassa() {
+  if (bio.modo === "ano") {
+    const marcas = [0, 25, 50, 75, 100, 125];
+    return `<div class="legenda-bloco"><h4>Biomassa acima do solo ${bio.ano} (Mg/ha)</h4>
+      <div class="gradiente" style="background:${gradiente(RAMPA_BIO)}"></div>
+      <div class="marcas">${marcas.map((m) => `<span style="left:${(100 * m) / 125}%">${m === 125 ? "125+" : m}</span>`).join("")}</div>
+      <p class="nota">Modelo v2, pixel de 30 m. Sem cor: sem estimativa.</p></div>`;
+  }
+  const a = RAMPA_TEND[0][0], b = RAMPA_TEND[RAMPA_TEND.length - 1][0];
+  const pos = (v) => (100 * (v - a)) / (b - a);
+  return `<div class="legenda-bloco"><h4>Tendência 2016–2025 (Mg/ha por ano)</h4>
+    <div class="gradiente" style="background:${gradiente(RAMPA_TEND)}"></div>
+    <div class="marcas">${[-4, -2, 0, 2, 4].map((m) => `<span style="left:${pos(m)}%">${m > 0 ? "+" : m < 0 ? "−" : ""}${Math.abs(m)}</span>`).join("")}</div>
+    <div class="extremos"><span>perda</span><span>ganho</span></div>
+    <p class="nota">Faixa clara (−1 a +1,5): ruído num pixel isolado.</p></div>`;
+}
+
+// Recria a fonte da biomassa a cada troca de camada (ano ou tendência), em vez de setTiles: assim não sobra
+// nenhum bloco da camada anterior na tela enquanto os novos chegam.
+let camadaBioAtual = "";
+function recriarBiomassa() {
+  if (camadaBioAtual === camadaBio()) return;
+  camadaBioAtual = camadaBio();
+  if (mapa.getLayer("biomassa")) mapa.removeLayer("biomassa");
+  if (mapa.getSource("biomassa")) mapa.removeSource("biomassa");
+  mapa.addSource("biomassa", fonteBio());
+  mapa.addLayer({
+    id: "biomassa", type: "raster", source: "biomassa", layout: { visibility: bio.ligado ? "visible" : "none" },
+    paint: { "raster-opacity": bio.opacidade, "raster-fade-duration": 0, "raster-resampling": "nearest" },
+  }, "mun-preenchimento");
+}
+
+function atualizarBiomassa() {
+  if (!mapaPronto) return;
+  if (bio.ligado) recriarBiomassa();
+  mapa.setLayoutProperty("biomassa", "visibility", bio.ligado ? "visible" : "none");
+  mapa.setPaintProperty("biomassa", "raster-opacity", bio.opacidade);
+  // com a biomassa ligada, o mapa por município sai de cena e os polígonos ficam só com o contorno
+  mapa.setPaintProperty("mun-preenchimento", "fill-opacity", bio.ligado ? 0
+    : ["interpolate", ["linear"], ["zoom"], 7, 0.85, ZOOM_POLIGONOS, 0.3, ZOOM_POLIGONOS + 1.5, 0]);
+  estiloPoligonos();
+  mapa.triggerRepaint();
+  desenharLegenda();
+  desenharDownloads();
+}
+
+// Downloads: os filtrados são montados no navegador a partir do GeoJSON completo (baixado uma vez, ~20 MB)
+let poligonosGeo = null;
+const carregarPoligonos = () => (poligonosGeo ??= fetch(`${DADOS}/reflorestar_poligonos.geojson`)
+  .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+  .catch((erro) => {
+    poligonosGeo = null;
+    throw erro;
+  }));
+
+function salvar(conteudo, nome, tipo) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([conteudo], { type: tipo }));
+  a.download = nome;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+const campoCsv = (v) => (v === null || v === undefined ? "" : /[",\n;]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
+
+async function baixarFiltrado(formato, botao) {
+  const texto = botao.textContent;
+  botao.disabled = true;
+  botao.textContent = "Preparando…";
+  try {
+    const geo = await carregarPoligonos();
+    const feats = geo.features.filter((f) => passaFiltro(f.properties));
+    if (formato === "csv") {
+      const linhas = feats.map((f) => CAMPOS_CSV.map((c) => campoCsv(f.properties[c])).join(","));
+      salvar(`\uFEFF${[CAMPOS_CSV.join(","), ...linhas].join("\n")}`, "reflorestar_filtrado.csv", "text/csv;charset=utf-8");
+    } else {
+      salvar(JSON.stringify({ type: "FeatureCollection", features: feats }), "reflorestar_filtrado.geojson", "application/geo+json");
+    }
+  } catch (erro) {
+    console.error("Download:", erro);
+    alert("Não foi possível preparar o arquivo. Tente de novo.");
+  } finally {
+    botao.disabled = false;
+    botao.textContent = texto;
+  }
+}
+
+function desenharDownloads() {
+  const vazio = nadaSelecionado();
+  const link = (href, rotulo, desc) => `<li><a href="${href}" download>${rotulo}</a> <span class="nota">${desc}</span></li>`;
+  const botao = (formato, rotulo, desc) => vazio
+    ? `<li><span class="desativado">${rotulo}</span> <span class="nota">${desc}</span></li>`
+    : `<li><button type="button" class="link" data-baixar="${formato}">${rotulo}</button> <span class="nota">${desc}</span></li>`;
+  $("downloads").innerHTML = [
+    botao("csv", "Tabela filtrada (CSV)", "atributos, sem geometria"),
+    botao("geojson", "Polígonos filtrados (GeoJSON)", "WGS 84"),
+    link(`${DADOS}/downloads/reflorestar_webgis.gpkg`, "Base completa (GeoPackage)", "polígonos e resumo por município"),
+    link(`${DADOS}/cog/${camadaBio()}.tif`, bio.modo === "ano" ? `Mapa de biomassa ${bio.ano} (GeoTIFF)` : "Mapa de tendência 2016–2025 (GeoTIFF)",
+      "COG, Mg/ha, ~230 MB"),
+    link(`${DADOS}/downloads/LEIAME.txt`, "Descrição dos campos (LEIAME)", "e como citar"),
+  ].join("");
+}
+
+// ---------------------------------------------------------------------------- interface
+function ligarInterface() {
+  const sobre = $("sobre");
+  $("abrir-sobre").addEventListener("click", () => sobre.showModal());
+  $("bio-saiba-mais").addEventListener("click", () => {
+    sobre.showModal();
+    $("sobre-biomassa").scrollIntoView({ block: "start" });
+  });
+  $("downloads").addEventListener("click", (ev) => {
+    const b = ev.target.closest("[data-baixar]");
+    if (b) baixarFiltrado(b.dataset.baixar, b);
+  });
+  $("bio-anos").innerHTML = BIO_ANOS.map((a) => `<option value="${a}"></option>`).join("");
+  $("bio-ligar").addEventListener("change", (ev) => {
+    bio.ligado = ev.target.checked;
+    $("bio-controles").hidden = !bio.ligado;
+    atualizarBiomassa();
+  });
+  const modo = (m) => {
+    bio.modo = m;
+    $("bio-modo-ano").setAttribute("aria-pressed", String(m === "ano"));
+    $("bio-modo-tend").setAttribute("aria-pressed", String(m === "tendencia"));
+    $("bio-ano-caixa").hidden = m !== "ano";
+    popup?.remove();
+    atualizarBiomassa();
+  };
+  $("bio-modo-ano").addEventListener("click", () => modo("ano"));
+  $("bio-modo-tend").addEventListener("click", () => modo("tendencia"));
+  $("bio-ano").addEventListener("input", (ev) => {
+    bio.ano = Number(ev.target.value);
+    $("bio-ano-valor").value = String(bio.ano);
+    popup?.remove();
+    atualizarBiomassa();
+  });
+  $("bio-opacidade").addEventListener("input", (ev) => {
+    bio.opacidade = Number(ev.target.value);
+    if (mapaPronto) mapa.setPaintProperty("biomassa", "raster-opacity", bio.opacidade);
+  });
+  const botao = $("botao-painel");
+  const app = document.querySelector(".app");
+  if (window.matchMedia("(max-width: 800px)").matches) {
+    app.classList.add("painel-fechado");
+    botao.setAttribute("aria-expanded", "false");
+  }
+  botao.addEventListener("click", () => {
+    const fechado = app.classList.toggle("painel-fechado");
+    botao.setAttribute("aria-expanded", String(!fechado));
+    setTimeout(() => mapa.resize(), 220);
+  });
+}
+
+iniciar().catch((erro) => {
+  console.error(erro);
+  document.body.insertAdjacentHTML("afterbegin", '<p class="erro">Não foi possível carregar os dados do mapa.</p>');
+});
