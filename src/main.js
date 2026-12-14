@@ -6,11 +6,13 @@ import proj4 from "proj4";
 import "./estilo.css";
 
 // ---------------------------------------------------------------------------- constantes
-// Site estático: as camadas são arquivos num repositório de dados (scripts/21_exportar_site.py). PMTiles para ver
-// (polígonos e tiles coloridos da biomassa), COG para o valor do pixel clicado. VITE_DADOS_URL = endereço do
-// repositório no build de publicação; vazio = /dados-web, servido pelo nginx local.
+// Site estático: as camadas são arquivos (scripts/21_exportar_site.py). As leves (PMTiles dos polígonos e da biomassa,
+// GeoJSON e downloads) ficam no próprio site, em dados-web/ (no GitHub Pages, copiadas do repositório de dados a cada
+// publicação). Os COGs (2,4 GB, valor do pixel e download) ficam no repositório de dados: VITE_COG_URL.
+// Localmente, as duas pastas vêm do nginx (/dados-web e /dados-web/cog).
 const DADOS = new URL(import.meta.env.VITE_DADOS_URL || `${import.meta.env.BASE_URL}dados-web`, window.location.href)
   .href.replace(/\/$/, "");
+const COGS = (import.meta.env.VITE_COG_URL || `${DADOS}/cog`).replace(/\/$/, "");
 const UTM24S = "+proj=utm +zone=24 +south +ellps=GRS80 +units=m +no_defs"; // SIRGAS 2000 / UTM 24S (EPSG:31984), grade dos COGs
 const ZOOM_POLIGONOS = 9;
 const ZOOM_CONTORNO = 12; // ≈ 1:75.000: daqui para dentro, contorno escuro (como no estilo do GeoServer)
@@ -329,32 +331,40 @@ function consultarPoligonos(pt) {
   return [...vistos.values()].slice(0, 5);
 }
 
-// Valor do pixel de 30 m da camada de biomassa ligada, lido do COG (o navegador baixa só o bloco do pixel)
+// Valor do pixel de 30 m da camada de biomassa ligada, lido do COG (o navegador baixa só o bloco do pixel).
+// Em algumas redes a conexão com o repositório de dados cai no meio (IPv6): até 3 tentativas.
 const cogs = new Map();
 function imagemCog(nome) {
   if (!cogs.has(nome)) {
-    const p = fromUrl(`${DADOS}/cog/${nome}.tif`).then((t) => t.getImage());
+    const p = fromUrl(`${COGS}/${nome}.tif`).then((t) => t.getImage());
     p.catch(() => cogs.delete(nome));
     cogs.set(nome, p);
   }
   return cogs.get(nome);
 }
 
-async function consultarBiomassa({ lng, lat }) {
-  try {
-    const img = await imagemCog(camadaBio());
-    const [x, y] = proj4("EPSG:4326", UTM24S, [lng, lat]);
-    const [ox, oy] = img.getOrigin();
-    const [rx, ry] = img.getResolution();
-    const col = Math.floor((x - ox) / rx);
-    const lin = Math.floor((y - oy) / ry);
-    if (col < 0 || lin < 0 || col >= img.getWidth() || lin >= img.getHeight()) return "sem";
-    const [v] = await img.readRasters({ window: [col, lin, col + 1, lin + 1], interleave: true });
-    return Number.isFinite(v) ? v : "sem";
-  } catch (erro) {
-    console.error("Biomassa:", erro);
-    return null;
+async function lerPixel({ lng, lat }) {
+  const img = await imagemCog(camadaBio());
+  const [x, y] = proj4("EPSG:4326", UTM24S, [lng, lat]);
+  const [ox, oy] = img.getOrigin();
+  const [rx, ry] = img.getResolution();
+  const col = Math.floor((x - ox) / rx);
+  const lin = Math.floor((y - oy) / ry);
+  if (col < 0 || lin < 0 || col >= img.getWidth() || lin >= img.getHeight()) return "sem";
+  const [v] = await img.readRasters({ window: [col, lin, col + 1, lin + 1], interleave: true });
+  return Number.isFinite(v) ? v : "sem";
+}
+
+async function consultarBiomassa(ponto) {
+  for (let tentativa = 1; tentativa <= 3; tentativa++) {
+    try {
+      return await lerPixel(ponto);
+    } catch (erro) {
+      console.warn(`Biomassa (tentativa ${tentativa}/3):`, erro);
+      await new Promise((r) => setTimeout(r, 400 * tentativa));
+    }
   }
+  return null;
 }
 
 function htmlPixel(v) {
@@ -595,7 +605,7 @@ function desenharDownloads() {
     botao("csv", "Tabela filtrada (CSV)", "atributos, sem geometria"),
     botao("geojson", "Polígonos filtrados (GeoJSON)", "WGS 84"),
     link(`${DADOS}/downloads/reflorestar_webgis.gpkg`, "Base completa (GeoPackage)", "polígonos e resumo por município"),
-    link(`${DADOS}/cog/${camadaBio()}.tif`, bio.modo === "ano" ? `Mapa de biomassa ${bio.ano} (GeoTIFF)` : "Mapa de tendência 2016–2025 (GeoTIFF)",
+    link(`${COGS}/${camadaBio()}.tif`, bio.modo === "ano" ? `Mapa de biomassa ${bio.ano} (GeoTIFF)` : "Mapa de tendência 2016–2025 (GeoTIFF)",
       "COG, Mg/ha, ~230 MB"),
     link(`${DADOS}/downloads/LEIAME.txt`, "Descrição dos campos (LEIAME)", "e como citar"),
   ].join("");

@@ -1,4 +1,6 @@
-# Compila o site (Vite) apontando para o repositório de dados e publica no GitHub Pages a cada envio na main.
+# Compila o site (Vite) e publica no GitHub Pages a cada envio na main. As camadas leves (PMTiles, GeoJSON, downloads)
+# são copiadas do repositório de dados para dentro do site: em algumas redes a conexão do navegador com o Hugging Face
+# cai (IPv6), e o mapa não pode depender dela. Os COGs (grandes) continuam lá: valor do pixel e download.
 name: Publicar no GitHub Pages
 on:
   push:
@@ -15,15 +17,22 @@ jobs:
   compilar:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
       - run: npm ci
       - run: npm run build
         env:
-          VITE_DADOS_URL: https://huggingface.co/datasets/reflorestar-inma/reflorestar-webgis-dados/resolve/main
+          VITE_COG_URL: https://huggingface.co/datasets/reflorestar-inma/reflorestar-webgis-dados/resolve/main/cog
+      - name: Camadas leves, copiadas do repositório de dados
+        run: |
+          for f in reflorestar.pmtiles reflorestar_poligonos.geojson biomassa_2016.pmtiles biomassa_2017.pmtiles biomassa_2018.pmtiles biomassa_2019.pmtiles biomassa_2020.pmtiles biomassa_2021.pmtiles biomassa_2022.pmtiles biomassa_2023.pmtiles biomassa_2024.pmtiles biomassa_2025.pmtiles tendencia_2016_2025.pmtiles downloads/LEIAME.txt downloads/municipios_resumo.csv downloads/reflorestar_poligonos.csv downloads/reflorestar_webgis.gpkg; do
+            mkdir -p "dist/dados-web/$(dirname "$f")"
+            curl -fsSL --retry 5 --retry-all-errors -o "dist/dados-web/$f" "https://huggingface.co/datasets/reflorestar-inma/reflorestar-webgis-dados/resolve/main/$f"
+          done
+          du -sh dist
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist

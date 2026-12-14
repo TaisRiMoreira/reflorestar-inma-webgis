@@ -7,11 +7,13 @@ solo estimada ano a ano de 2016 a 2025. Faz parte do projeto *Avaliação Geoesp
 
 ## Como funciona
 
-O site é estático (GitHub Pages), sem servidor. As camadas ficam como arquivos no repositório de dados
+O site é estático (GitHub Pages), sem servidor. Os dados ficam no repositório
 [reflorestar-inma/reflorestar-webgis-dados](https://huggingface.co/datasets/reflorestar-inma/reflorestar-webgis-dados):
 
-- polígonos do Reflorestar e mapas de biomassa em PMTiles, lidos aos pedaços pelo navegador;
-- mapas de biomassa em GeoTIFF otimizado (COG): o clique lê só o pixel; os arquivos também servem de download;
+- polígonos do Reflorestar e mapas de biomassa em PMTiles, lidos aos pedaços pelo navegador. A cada publicação, o
+  GitHub Actions copia esses arquivos do repositório de dados para dentro do site;
+- mapas de biomassa em GeoTIFF otimizado (COG), lidos direto do repositório de dados: o clique lê só o pixel; os
+  arquivos também servem de download;
 - downloads filtrados (CSV e GeoJSON) montados no próprio navegador.
 
 O mapa é feito em [MapLibre GL JS](https://maplibre.org/), com [PMTiles](https://protomaps.com/docs/pmtiles) e
@@ -21,7 +23,7 @@ O mapa é feito em [MapLibre GL JS](https://maplibre.org/), com [PMTiles](https:
 
 ```bash
 npm install
-VITE_DADOS_URL=https://huggingface.co/datasets/reflorestar-inma/reflorestar-webgis-dados/resolve/main npm run dev
+npm run dev   # camadas em /dados-web e /dados-web/cog (ou VITE_DADOS_URL e VITE_COG_URL)
 ```
 
 A cada envio na branch `main`, o GitHub Actions compila o site e publica no GitHub Pages
