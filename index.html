@@ -102,6 +102,11 @@
               <button type="button" id="pol-cor-ctrl" aria-pressed="false">vs. controles (NDVI)</button>
             </div>
           </div>
+          <fieldset class="camadas-raster">
+            <legend class="rotulo">Cadastro Ambiental Rural (CAR)</legend>
+            <div id="car-camadas"></div>
+            <p class="nota">Aparece com o mapa aproximado (nível de município). Dados autodeclarados.</p>
+          </fieldset>
           <ul class="indicadores">
             <li><input type="checkbox" disabled id="ind-paisagem" /><label for="ind-paisagem">Estrutura da paisagem</label></li>
             <li><input type="checkbox" disabled id="ind-infiltracao" /><label for="ind-infiltracao">Infiltração potencial de água (mm)</label></li>
@@ -158,6 +163,11 @@
         controles a partir do 3º ano; o SAF cai nos primeiros anos e fica acima a partir do 5º. Em regeneração natural e
         floresta em pé, áreas que ainda não tinham entrado no programa mostram diferença parecida, o que indica escolha das
         áreas e não só efeito do programa. Método e testes no relatório da atividade A-1 do projeto.</p>
+      <h3>Cadastro Ambiental Rural (CAR)</h3>
+      <p>Imóveis rurais, reserva legal (proposta e averbada), APP total declarada e APP a recompor (art. 61-A da Lei
+        12.651/2012) do Espírito Santo, da base pública do SICAR (Serviço Florestal Brasileiro), carga de 14/12/2026, sem
+        os cadastros cancelados. São informações autodeclaradas pelos proprietários; a maior parte aguarda análise do
+        órgão ambiental e pode mudar.</p>
       <h3>Carbono orgânico do solo (0–30 cm)</h3>
       <p>MapBiomas Solo, coleção 3, de 2016 a 2024, em t C/ha. É um mapa modelado a partir do solo, do clima e do uso da
         terra; a mudança de um ano para outro acompanha a mudança de uso e não é uma medida independente de sequestro de
@@ -169,6 +179,7 @@
         <li>Biomassa: modelo do projeto com dados do IFN-ES (SFB), Landsat (USGS/NASA), Sentinel-1 (ESA/Copernicus),
           ALOS-2 PALSAR-2 (JAXA), NASADEM (NASA) e MapBiomas, processados no Google Earth Engine.</li>
         <li>Carbono orgânico do solo: MapBiomas Solo, coleção 3.</li>
+        <li>CAR: SICAR, Serviço Florestal Brasileiro (base pública, carga de 14/12/2026).</li>
         <li>Mapa-base: © colaboradores do OpenStreetMap.</li>
       </ul>
       <h3>Privacidade</h3>

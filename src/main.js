@@ -41,6 +41,16 @@ const RAMPA_VAR = [[-20, "#9e1f20"], [-10, "#ec4647"], [-2.5, "#efefef"], [2.5, 
 // Linha de base (A-1): diferença em diferenças do NDVI do polígono em relação aos seus controles pareados
 // (anos depois do edital menos os 10 anos antes); faixa neutra = margem de equivalência do relatório (±0,025)
 const RAMPA_NDVI = [[-0.1, "#9e1f20"], [-0.05, "#ec4647"], [-0.025, "#efefef"], [0.025, "#efefef"], [0.05, "#257de0"], [0.1, "#0e3d7e"]];
+// CAR do ES (SICAR, carga de 14/12/2026): camadas de referência, carregadas só quando ligadas, visíveis a partir de
+// ZOOM_CAR (os PMTiles começam no z10). Cores fora da paleta dos grupos do Reflorestar.
+const ZOOM_CAR = 10;
+const CAR = [
+  { id: "car_imoveis", rotulo: "Imóveis rurais", tipo: "linha", cor: "#4d4d4d" },
+  { id: "car_reserva_legal", rotulo: "Reserva legal", tipo: "area", cor: "#1b7a3a", opac: 0.22 },
+  { id: "car_app", rotulo: "APP (total declarada)", tipo: "area", cor: "#7b4fd6", opac: 0.22 },
+  { id: "car_app_recompor", rotulo: "APP a recompor (art. 61-A)", tipo: "area", cor: "#e0569b", opac: 0.4 },
+];
+const carLigadas = new Set();
 // onde o placebo (edital 2025) acompanhou o "efeito": parte da diferença vem da escolha das áreas
 const PLACEBO_ACOMPANHA = new Set(["regeneracao_natural", "floresta_em_pe"]);
 // Rótulos de cada camada raster: unidade e fator sobre o valor do COG/legenda (o carbono usa os tiles da biomassa)
@@ -316,6 +326,7 @@ function montarMapa(municipios) {
     });
     adicionarPoligonos();
     mapaPronto = true;
+    for (const id of carLigadas) alternarCar(id, true); // camadas do CAR marcadas antes de o mapa carregar
     atualizar();
   });
   mapa.on("error", (e) => console.error("MapLibre:", e.error?.message ?? e));
@@ -353,9 +364,12 @@ function montarMapa(municipios) {
     const pixel = bio.ligado ? consultarBiomassa(e.lngLat) : Promise.resolve(null);
     if (mapa.getZoom() >= ZOOM_POLIGONOS) {
       const feats = consultarPoligonos(e.point);
+      const car = consultarCar(e.point);
       if (feats.length === 1 && typeof feats[0].properties.ndvi_did === "number") await carregarLinhaBase();
       const valor = await pixel;
-      if (feats.length || valor !== null) return mostrarPopup(e.lngLat, htmlPixel(valor) + (feats.length ? htmlPoligonos(feats) : ""));
+      if (feats.length || car.length || valor !== null) {
+        return mostrarPopup(e.lngLat, htmlPixel(valor) + (feats.length ? htmlPoligonos(feats) : "") + htmlCar(car));
+      }
     }
     const f = mapa.queryRenderedFeatures(e.point, { layers: ["mun-preenchimento"] })[0];
     const valor = await pixel;
@@ -366,6 +380,85 @@ function montarMapa(municipios) {
 function mostrarPopup(lngLat, html) {
   popup?.remove();
   popup = new maplibregl.Popup({ maxWidth: "320px" }).setLngLat(lngLat).setHTML(html).addTo(mapa);
+}
+
+// Liga ou desliga uma camada do CAR; a fonte só é criada na primeira vez (não baixa nada antes disso)
+function alternarCar(id, ligado) {
+  const c = CAR.find((x) => x.id === id);
+  if (ligado) carLigadas.add(id);
+  else carLigadas.delete(id);
+  if (!mapaPronto) return;
+  if (ligado && !mapa.getSource(id)) {
+    mapa.addSource(id, { type: "vector", url: `pmtiles://${DADOS}/${id}.pmtiles`, attribution: "CAR: SICAR/SFB" });
+    const base = { source: id, "source-layer": id, minzoom: ZOOM_CAR };
+    if (c.tipo === "area") {
+      mapa.addLayer({ ...base, id: `${id}-area`, type: "fill", paint: { "fill-color": c.cor, "fill-opacity": c.opac } }, "refl-preenchimento");
+    }
+    mapa.addLayer({ ...base, id: `${id}-linha`, type: "line",
+      paint: { "line-color": c.cor, "line-width": c.tipo === "linha" ? 0.9 : 0.6, "line-opacity": 0.9 } }, "refl-preenchimento");
+  }
+  for (const sufixo of ["-area", "-linha"]) {
+    if (mapa.getLayer(id + sufixo)) mapa.setLayoutProperty(id + sufixo, "visibility", ligado ? "visible" : "none");
+  }
+  desenharLegenda();
+}
+
+// CAR sob o clique, por camada ligada (o imóvel pelo contorno: o ponto cai dentro do polígono da área)
+function consultarCar(pt) {
+  if (!carLigadas.size || mapa.getZoom() < ZOOM_CAR) return [];
+  const m = 3;
+  const caixa = [[pt.x - m, pt.y - m], [pt.x + m, pt.y + m]];
+  const saida = [];
+  for (const c of CAR) {
+    if (!carLigadas.has(c.id)) continue;
+    let feats = [];
+    if (c.tipo === "area") feats = mapa.queryRenderedFeatures(caixa, { layers: [`${c.id}-area`] });
+    else {
+      // imóvel: sem preenchimento desenhado; procura a feição que contém o ponto entre as carregadas no tile
+      const p = mapa.unproject([pt.x, pt.y]);
+      feats = mapa.querySourceFeatures(c.id, { sourceLayer: c.id })
+        .filter((f) => contemPonto(f.geometry, [p.lng, p.lat]));
+    }
+    const vistos = new Map();
+    for (const f of feats) {
+      const k = `${f.properties.cod_imovel}|${f.properties.cod_tema ?? ""}|${f.properties.num_area}`;
+      if (!vistos.has(k)) vistos.set(k, f);
+    }
+    for (const f of [...vistos.values()].slice(0, 2)) saida.push({ camada: c, p: f.properties });
+  }
+  return saida;
+}
+
+function contemPonto(geom, [x, y]) {
+  const anel = (r) => {
+    let dentro = false;
+    for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
+      const [xi, yi] = r[i], [xj, yj] = r[j];
+      if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) dentro = !dentro;
+    }
+    return dentro;
+  };
+  const poligono = (pol) => anel(pol[0]) && !pol.slice(1).some(anel);
+  if (geom.type === "Polygon") return poligono(geom.coordinates);
+  if (geom.type === "MultiPolygon") return geom.coordinates.some(poligono);
+  return false;
+}
+
+const TIPO_IMOVEL = { IRU: "imóvel rural", AST: "assentamento", PCT: "povos e comunidades tradicionais" };
+function htmlCar(itens) {
+  if (!itens.length) return "";
+  return `<div class="popup car-popup">${itens.map(({ camada: c, p }) => {
+    const titulo = c.id === "car_reserva_legal"
+      ? (p.cod_tema === "ARL_AVERBADA" ? "Reserva legal averbada" : "Reserva legal proposta")
+      : c.id === "car_imoveis" ? "Imóvel rural" : c.rotulo.replace(" (total declarada)", "");
+    const extra = c.id === "car_imoveis"
+      ? `<dt>Tipo</dt><dd>${esc(TIPO_IMOVEL[p.ind_tipo] ?? p.ind_tipo)}</dd>
+         <dt>Módulos fiscais</dt><dd>${nf1.format(p.mod_fiscal ?? 0)}</dd>` : "";
+    return `<div class="popup-item"><div class="popup-titulo"><span class="amostra" style="background:${c.cor}"></span>CAR: ${esc(titulo)}</div>
+      <dl><dt>Área declarada</dt><dd>${ha(p.num_area ?? 0)} ha</dd>${extra}
+      <dt>Situação</dt><dd>${esc(p.des_condic)}</dd>
+      <dt>Imóvel</dt><dd class="codigo">${esc(p.cod_imovel)}</dd></dl></div>`;
+  }).join("")}<p class="nota">Dados autodeclarados no CAR (SICAR, carga de 14/12/2026); a maioria aguarda análise.</p></div>`;
 }
 
 // Polígonos sob o clique (até 5, sem repetir o polígono que os tiles cortaram em pedaços)
@@ -647,7 +740,11 @@ function desenharLegenda() {
     blocoPol = `<div class="legenda-bloco ${apagado}"><h4>${titulo}</h4>
       <ul>${R.grupos.map((g) => `<li><span class="amostra contorno" style="background:${g.cor}"></span>${esc(g.rotulo)}</li>`).join("")}</ul></div>`;
   }
-  $("legenda").innerHTML = (bio.ligado ? blocoBiomassa() : blocoMun) + blocoPol;
+  const blocoCar = carLigadas.size ? `<div class="legenda-bloco ${zoom < ZOOM_CAR ? "apagado" : ""}">
+    <h4>CAR${zoom < ZOOM_CAR ? " (aproxime o mapa)" : ""}</h4>
+    <ul>${CAR.filter((c) => carLigadas.has(c.id)).map((c) => `<li><span class="amostra ${c.tipo === "linha" ? "vazia" : ""}"
+      style="${c.tipo === "linha" ? `box-shadow:inset 0 0 0 2px ${c.cor}` : `background:${c.cor};opacity:${Math.min(1, c.opac * 2.5)}`}"></span>${esc(c.rotulo)}</li>`).join("")}</ul></div>` : "";
+  $("legenda").innerHTML = (bio.ligado ? blocoBiomassa() : blocoMun) + blocoPol + blocoCar;
 }
 
 const sinalInt = (m) => `${m > 0 ? "+" : m < 0 ? "−" : ""}${Math.abs(m)}`;
@@ -822,6 +919,12 @@ function ligarInterface() {
   $("pol-cor-mod").addEventListener("click", () => corPol("modalidade"));
   $("pol-cor-var").addEventListener("click", () => corPol("variacao"));
   $("pol-cor-ctrl").addEventListener("click", () => corPol("controles"));
+  $("car-camadas").innerHTML = CAR.map((c) => `<label class="opcao"><input type="checkbox" data-car="${c.id}" />
+    <span class="amostra ${c.tipo === "linha" ? "vazia" : ""}" style="${c.tipo === "linha" ? `box-shadow:inset 0 0 0 2px ${c.cor}`
+      : `background:${c.cor}`}"></span>${esc(c.rotulo)}</label>`).join("");
+  $("car-camadas").addEventListener("change", (ev) => {
+    if (ev.target.dataset.car) alternarCar(ev.target.dataset.car, ev.target.checked);
+  });
   const modo = (m) => {
     bio.modo = m;
     $("bio-modo-ano").setAttribute("aria-pressed", String(m === "ano"));
