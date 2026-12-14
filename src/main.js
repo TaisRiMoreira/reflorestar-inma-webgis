@@ -38,6 +38,11 @@ const SOLO_COG = "solo_carbono_mapbiomas";
 const RAMPA_SOLO = [[30, "#fff5e6"], [45, "#fdd9a8"], [60, "#fbb05e"], [75, "#e8822e"], [90, "#b85718"], [110, "#7a3507"]];
 // Variação da biomassa por polígono (A-9: ano anterior ao edital → 2025), Mg/ha; cinza = sem série
 const RAMPA_VAR = [[-20, "#9e1f20"], [-10, "#ec4647"], [-2.5, "#efefef"], [2.5, "#efefef"], [10, "#257de0"], [20, "#0e3d7e"]];
+// Linha de base (A-1): diferença em diferenças do NDVI do polígono em relação aos seus controles pareados
+// (anos depois do edital menos os 10 anos antes); faixa neutra = margem de equivalência do relatório (±0,025)
+const RAMPA_NDVI = [[-0.1, "#9e1f20"], [-0.05, "#ec4647"], [-0.025, "#efefef"], [0.025, "#efefef"], [0.05, "#257de0"], [0.1, "#0e3d7e"]];
+// onde o placebo (edital 2025) acompanhou o "efeito": parte da diferença vem da escolha das áreas
+const PLACEBO_ACOMPANHA = new Set(["regeneracao_natural", "floresta_em_pe"]);
 // Rótulos de cada camada raster: unidade e fator sobre o valor do COG/legenda (o carbono usa os tiles da biomassa)
 const VARIAVEIS = {
   biomassa: { nome: "Biomassa acima do solo", unid: "Mg/ha", fator: 1 },
@@ -213,7 +218,21 @@ const fonteBio = () => ({
 const rampaExpr = (rampa, campo) => ["interpolate", ["linear"], ["get", campo], ...rampa.flat()];
 const corPoligono = () => (corPoligonos.modo === "variacao"
   ? ["case", ["has", "dbio_mgha"], rampaExpr(RAMPA_VAR, "dbio_mgha"), "#bdbdbd"]
-  : corGrupo());
+  : corPoligonos.modo === "controles"
+    ? ["case", ["has", "ndvi_did"], rampaExpr(RAMPA_NDVI, "ndvi_did"), "#bdbdbd"]
+    : corGrupo());
+
+// Séries do NDVI (polígono e média dos controles), baixadas uma vez no primeiro clique num polígono com controles
+let linhaBase = null;
+let baseCache = null;
+const carregarLinhaBase = () => (linhaBase ??= fetch(`${DADOS}/baseline_ndvi.json`)
+  .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+  .then((js) => (baseCache = js))
+  .catch((erro) => {
+    console.warn("Linha de base:", erro);
+    linhaBase = null;
+    return null;
+  }));
 
 // Polígonos: cor do grupo com contorno escuro de perto; de longe, contorno na cor do grupo para os polígonos
 // pequenos não sumirem. Com a biomassa ligada, só o contorno (halo branco + traço escuro).
@@ -334,6 +353,7 @@ function montarMapa(municipios) {
     const pixel = bio.ligado ? consultarBiomassa(e.lngLat) : Promise.resolve(null);
     if (mapa.getZoom() >= ZOOM_POLIGONOS) {
       const feats = consultarPoligonos(e.point);
+      if (feats.length === 1 && typeof feats[0].properties.ndvi_did === "number") await carregarLinhaBase();
       const valor = await pixel;
       if (feats.length || valor !== null) return mostrarPopup(e.lngLat, htmlPixel(valor) + (feats.length ? htmlPoligonos(feats) : ""));
     }
@@ -454,6 +474,41 @@ function htmlSerie(p) {
     projeto compara com áreas-controle.</p></div>`;
 }
 
+// NDVI anual do polígono e da média dos seus controles (2005–2025), com o edital marcado
+function htmlControles(p) {
+  if (typeof p.ndvi_did !== "number") return "";
+  const reg = baseCache?.p?.[p.cod_feicao];
+  const grafico = reg ? (() => {
+    const [ed, n, t, c] = reg;
+    const anos = baseCache.anos;
+    const L = 240, A = 70, m = { e: 28, d: 6, s: 6, i: 16 };
+    const vs = [...t, ...c].filter((v) => v !== null);
+    const lo = Math.floor(Math.min(...vs) * 10) / 10, hi = Math.ceil(Math.max(...vs) * 10) / 10;
+    const x = (k) => m.e + (k / (anos.length - 1)) * (L - m.e - m.d);
+    const y = (v) => m.s + (1 - (v - lo) / (hi - lo || 1)) * (A - m.s - m.i);
+    const linha = (s, cor, w) => `<polyline fill="none" stroke="${cor}" stroke-width="${w}" points="${s
+      .map((v, k) => (v === null ? null : `${x(k)},${y(v)}`)).filter(Boolean).join(" ")}"/>`;
+    const k = anos.indexOf(ed);
+    return `<svg class="serie" viewBox="0 0 ${L} ${A}" role="img" aria-label="NDVI do polígono e dos controles de ${anos[0]} a ${anos[anos.length - 1]}">
+      <text x="${m.e - 4}" y="${y(hi) + 4}" text-anchor="end" class="serie-rotulo">${nf1.format(hi)}</text>
+      <text x="${m.e - 4}" y="${y(lo)}" text-anchor="end" class="serie-rotulo">${nf1.format(lo)}</text>
+      ${k >= 0 ? `<line x1="${x(k)}" x2="${x(k)}" y1="${m.s}" y2="${A - m.i}" stroke="#9c9c9c" stroke-dasharray="3 2"/>
+        <text x="${x(k) + 3}" y="${m.s + 8}" class="serie-rotulo">edital</text>` : ""}
+      ${linha(c, "#9c9c9c", 1.5)}${linha(t, "#257de0", 2)}
+      <text x="${m.e}" y="${A - 3}" class="serie-rotulo">${anos[0]}</text>
+      <text x="${L - m.d}" y="${A - 3}" text-anchor="end" class="serie-rotulo">${anos[anos.length - 1]}</text></svg>
+      <p class="nota"><span style="color:#257de0">━</span> este polígono · <span style="color:#9c9c9c">━</span> média de ${n} áreas
+      parecidas a até 10 km, fora do programa</p>`;
+  })() : "";
+  const aviso = PLACEBO_ACOMPANHA.has(p.modalidade)
+    ? "Nesta modalidade, áreas que ainda não tinham entrado no programa mostraram diferença parecida: parte dela vem da escolha das áreas."
+    : "Diferença de um polígono só varia muito; o efeito do programa é estimado na média de todos.";
+  return `<div class="serie-caixa"><div class="serie-titulo">NDVI comparado com áreas-controle</div>${grafico}
+    <p class="nota">Diferença em diferenças: ${sinal3(p.ndvi_did)} de NDVI (depois do edital em relação aos 10 anos antes).
+    ${aviso}</p></div>`;
+}
+const sinal3 = (v) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 3, maximumFractionDigits: 3 }).format(Math.abs(v))}`;
+
 function htmlPoligonos(feats) {
   return `<div class="popup">${feats.map(({ properties: p }) => `
     <div class="popup-item">
@@ -465,7 +520,7 @@ function htmlPoligonos(feats) {
         <dt>Área</dt><dd>${nf1.format(p.area_ha)} ha</dd>
         <dt>Município</dt><dd>${esc(p.nm_mun)}</dd>
         <dt>Código</dt><dd class="codigo">${esc(p.cod_feicao)}</dd>
-      </dl>${feats.length === 1 ? htmlSerie(p) : ""}
+      </dl>${feats.length !== 1 ? "" : corPoligonos.modo === "controles" ? htmlControles(p) + htmlSerie(p) : htmlSerie(p) + htmlControles(p)}
     </div>`).join("")}</div>`;
 }
 
@@ -576,6 +631,12 @@ function desenharLegenda() {
   if (bio.ligado) {
     blocoPol = `<div class="legenda-bloco ${apagado}"><h4>${titulo}</h4><ul>
       <li><span class="amostra vazia" style="box-shadow:inset 0 0 0 2px #191919"></span>Áreas apoiadas (só contorno; clique para ver a modalidade)</li></ul></div>`;
+  } else if (corPoligonos.modo === "controles") {
+    blocoPol = `<div class="legenda-bloco ${apagado}"><h4>${titulo}: NDVI em relação às áreas-controle</h4>
+      ${barra(RAMPA_NDVI, [-0.1, -0.05, 0, 0.05, 0.1], (m) => (m === 0 ? "0" : `${m > 0 ? "+" : "−"}${new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 2 }).format(Math.abs(m))}`))}
+      <div class="extremos"><span>abaixo dos controles</span><span>acima</span></div>
+      <ul><li><span class="amostra" style="background:#bdbdbd"></span>Fora da análise (editais antes de 2018 ou sem controle)</li></ul>
+      <p class="nota">Diferença em diferenças do NDVI, polígono a polígono (faixa clara: ±0,025, desprezível). Clique para ver a série.</p></div>`;
   } else if (corPoligonos.modo === "variacao") {
     blocoPol = `<div class="legenda-bloco ${apagado}"><h4>${titulo}: variação da biomassa até 2025 (Mg/ha)</h4>
       ${barra(RAMPA_VAR, [-20, -10, 0, 10, 20], (m) => (m === 20 ? "+20+" : m === -20 ? "−20−" : sinalInt(m)))}
@@ -754,11 +815,13 @@ function ligarInterface() {
     corPoligonos.modo = m;
     $("pol-cor-mod").setAttribute("aria-pressed", String(m === "modalidade"));
     $("pol-cor-var").setAttribute("aria-pressed", String(m === "variacao"));
+    $("pol-cor-ctrl").setAttribute("aria-pressed", String(m === "controles"));
     if (mapaPronto) estiloPoligonos();
     desenharLegenda();
   };
   $("pol-cor-mod").addEventListener("click", () => corPol("modalidade"));
   $("pol-cor-var").addEventListener("click", () => corPol("variacao"));
+  $("pol-cor-ctrl").addEventListener("click", () => corPol("controles"));
   const modo = (m) => {
     bio.modo = m;
     $("bio-modo-ano").setAttribute("aria-pressed", String(m === "ano"));

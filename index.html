@@ -99,6 +99,7 @@
             <div class="periodo" role="group" aria-label="Cor dos polígonos">
               <button type="button" id="pol-cor-mod" aria-pressed="true">Modalidade</button>
               <button type="button" id="pol-cor-var" aria-pressed="false">Variação da biomassa</button>
+              <button type="button" id="pol-cor-ctrl" aria-pressed="false">vs. controles (NDVI)</button>
             </div>
           </div>
           <ul class="indicadores">
@@ -150,6 +151,13 @@
       <p>Média dos pixels de cada polígono, do ano anterior ao edital (ou 2016, o primeiro mapa) até 2025. Polígonos com
         poucos pixels de 30 m ficam sem série (cinza). É a variação vista no mapa, não o efeito do programa: o projeto
         estima o efeito comparando cada área apoiada com áreas parecidas fora do programa.</p>
+      <h3>Comparação com áreas-controle (NDVI)</h3>
+      <p>Cada polígono dos editais de 2018 a 2023 foi comparado com até 5 áreas parecidas a até 10 km, fora do programa, que
+        tinham o mesmo uso da terra e a mesma trajetória do NDVI (Landsat) nos 10 anos antes do edital. A cor mostra quanto a
+        diferença entre o polígono e os controles mudou depois do edital. Na média, a recuperação com plantio se afasta dos
+        controles a partir do 3º ano; o SAF cai nos primeiros anos e fica acima a partir do 5º. Em regeneração natural e
+        floresta em pé, áreas que ainda não tinham entrado no programa mostram diferença parecida, o que indica escolha das
+        áreas e não só efeito do programa. Método e testes no relatório da atividade A-1 do projeto.</p>
       <h3>Carbono orgânico do solo (0–30 cm)</h3>
       <p>MapBiomas Solo, coleção 3, de 2016 a 2024, em t C/ha. É um mapa modelado a partir do solo, do clima e do uso da
         terra; a mudança de um ano para outro acompanha a mudança de uso e não é uma medida independente de sequestro de

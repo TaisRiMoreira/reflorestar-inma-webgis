@@ -194,3 +194,7 @@ dialog h3 { font-size: 14px; margin-bottom: 4px; }
 
 /* o atributo hidden sempre vence o display das classes (ex.: .periodo é flex) */
 [hidden] { display: none !important; }
+
+/* popup com as duas séries: rola em vez de sair da tela */
+.maplibregl-popup-content { max-height: 70vh; overflow-y: auto; }
+.periodo button + button { border-left: 0; }
