@@ -30,6 +30,20 @@ const BIO_TENDENCIA = "tendencia_2016_2025";
 const RAMPA_BIO = [[0, "#f7fcf5"], [20, "#d9f0d3"], [40, "#a6dba0"], [60, "#74c476"], [80, "#41ab5d"], [100, "#238b45"], [125, "#00441b"]];
 const RAMPA_TEND = [[-4, "#9e1f20"], [-2, "#ec4647"], [-1, "#efefef"], [1.5, "#efefef"], [2.5, "#257de0"], [4, "#0e3d7e"]];
 const RUIDO_TEND = [-1, 1.5]; // faixa que o teste de estabilidade mostrou ser ruído num pixel de pasto
+const FATOR_C = 0.47; // carbono = 0,47 × biomassa
+const FATOR_CO2 = 44 / 12; // CO₂eq = 44/12 × carbono
+// Carbono orgânico do solo 0–30 cm (MapBiomas Solo col. 3), t C/ha: um COG com uma banda por ano
+const SOLO_ANOS = [2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024];
+const SOLO_COG = "solo_carbono_mapbiomas";
+const RAMPA_SOLO = [[30, "#fff5e6"], [45, "#fdd9a8"], [60, "#fbb05e"], [75, "#e8822e"], [90, "#b85718"], [110, "#7a3507"]];
+// Variação da biomassa por polígono (A-9: ano anterior ao edital → 2025), Mg/ha; cinza = sem série
+const RAMPA_VAR = [[-20, "#9e1f20"], [-10, "#ec4647"], [-2.5, "#efefef"], [2.5, "#efefef"], [10, "#257de0"], [20, "#0e3d7e"]];
+// Rótulos de cada camada raster: unidade e fator sobre o valor do COG/legenda (o carbono usa os tiles da biomassa)
+const VARIAVEIS = {
+  biomassa: { nome: "Biomassa acima do solo", unid: "Mg/ha", fator: 1 },
+  carbono: { nome: "Carbono acima do solo", unid: "t C/ha", fator: FATOR_C },
+  solo: { nome: "Carbono orgânico do solo (0–30 cm)", unid: "t C/ha", fator: 1 },
+};
 
 const nf0 = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 0 });
 const nf1 = new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
@@ -44,8 +58,13 @@ let popup;
 let classes = []; // limites da classificação do mapa por município
 let mapaPronto = false; // isStyleLoaded() fica falso enquanto a fonte GeoJSON carrega; por isso a marcação própria
 const estado = { modalidades: new Set(), coortes: new Set(), status: new Set(), municipio: "" };
-const bio = { ligado: false, modo: "ano", ano: BIO_ANOS[BIO_ANOS.length - 1], opacidade: 0.85 };
-const camadaBio = () => (bio.modo === "ano" ? `biomassa_${bio.ano}` : BIO_TENDENCIA);
+// camada raster ligada: biomassa, carbono acima do solo (mesmos tiles, outra unidade) ou carbono do solo
+const bio = { ligado: false, variavel: "biomassa", modo: "ano", ano: BIO_ANOS[BIO_ANOS.length - 1], opacidade: 0.85 };
+const anoSolo = () => Math.min(Math.max(bio.ano, SOLO_ANOS[0]), SOLO_ANOS[SOLO_ANOS.length - 1]);
+const camadaBio = () => (bio.variavel === "solo" ? `solo_carbono_${anoSolo()}`
+  : bio.modo === "ano" ? `biomassa_${bio.ano}` : BIO_TENDENCIA);
+const cogBio = () => (bio.variavel === "solo" ? SOLO_COG : camadaBio());
+const corPoligonos = { modo: "modalidade" }; // "modalidade" ou "variacao" (A-9)
 const chaveCoorte = (c) => (c === null || c === undefined ? "ind" : String(c));
 maplibregl.addProtocol("pmtiles", new Protocol().tile);
 
@@ -187,8 +206,14 @@ function linhasFiltradas() {
 // ---------------------------------------------------------------------------- mapa
 const fonteBio = () => ({
   type: "raster", url: `pmtiles://${DADOS}/${camadaBio()}.pmtiles`, tileSize: 256,
-  attribution: "Biomassa: projeto FAPES 13/2025 (INMA)",
+  attribution: bio.variavel === "solo" ? "Carbono do solo: MapBiomas Solo, coleção 3" : "Biomassa: projeto FAPES 13/2025 (INMA)",
 });
+
+// Cor dos polígonos: grupo de modalidade ou variação da biomassa (A-9); sem série (polígono pequeno) = cinza
+const rampaExpr = (rampa, campo) => ["interpolate", ["linear"], ["get", campo], ...rampa.flat()];
+const corPoligono = () => (corPoligonos.modo === "variacao"
+  ? ["case", ["has", "dbio_mgha"], rampaExpr(RAMPA_VAR, "dbio_mgha"), "#bdbdbd"]
+  : corGrupo());
 
 // Polígonos: cor do grupo com contorno escuro de perto; de longe, contorno na cor do grupo para os polígonos
 // pequenos não sumirem. Com a biomassa ligada, só o contorno (halo branco + traço escuro).
@@ -213,6 +238,8 @@ function adicionarPoligonos() {
 
 function estiloPoligonos() {
   const so = bio.ligado;
+  mapa.setPaintProperty("refl-preenchimento", "fill-color", corPoligono());
+  mapa.setPaintProperty("refl-contorno-grupo", "line-color", corPoligono());
   mapa.setPaintProperty("refl-preenchimento", "fill-opacity", so ? 0
     : ["interpolate", ["linear"], ["zoom"], ZOOM_POLIGONOS - 0.5, 0, ZOOM_POLIGONOS + 0.5, 1, ZOOM_CONTORNO - 0.5, 1, ZOOM_CONTORNO, 0.85]);
   mapa.setLayoutProperty("refl-contorno-grupo", "visibility", so ? "none" : "visible");
@@ -344,14 +371,15 @@ function imagemCog(nome) {
 }
 
 async function lerPixel({ lng, lat }) {
-  const img = await imagemCog(camadaBio());
+  const img = await imagemCog(cogBio());
   const [x, y] = proj4("EPSG:4326", UTM24S, [lng, lat]);
   const [ox, oy] = img.getOrigin();
   const [rx, ry] = img.getResolution();
   const col = Math.floor((x - ox) / rx);
   const lin = Math.floor((y - oy) / ry);
   if (col < 0 || lin < 0 || col >= img.getWidth() || lin >= img.getHeight()) return "sem";
-  const [v] = await img.readRasters({ window: [col, lin, col + 1, lin + 1], interleave: true });
+  const banda = bio.variavel === "solo" ? SOLO_ANOS.indexOf(anoSolo()) : 0; // carbono do solo: uma banda por ano
+  const [v] = await img.readRasters({ window: [col, lin, col + 1, lin + 1], samples: [banda], interleave: true });
   return Number.isFinite(v) ? v : "sem";
 }
 
@@ -367,16 +395,63 @@ async function consultarBiomassa(ponto) {
   return null;
 }
 
+const sinal = (v) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${nf1.format(Math.abs(v))}`;
+
 function htmlPixel(v) {
   if (v === null) return "";
-  if (v === "sem") return `<div class="popup popup-pixel"><p class="nota">Sem estimativa de biomassa neste ponto (área urbana, água, mineração ou afloramento).</p></div>`;
+  const caixa = (titulo, nota) => `<div class="popup popup-pixel"><div class="popup-titulo">${titulo}</div><p class="nota">${nota}</p></div>`;
+  if (v === "sem") {
+    return caixa("", bio.variavel === "solo" ? "Sem estimativa de carbono do solo neste ponto."
+      : "Sem estimativa de biomassa neste ponto (área urbana, água, mineração ou afloramento).");
+  }
+  if (bio.variavel === "solo") {
+    return caixa(`Carbono no solo ${anoSolo()}: ${nf1.format(v)} t C/ha`,
+      "0–30 cm, MapBiomas Solo (coleção 3), pixel de 30 m. Estimativa modelada a partir do solo, do clima e do uso da terra; não é medição.");
+  }
   if (bio.modo === "ano") {
-    return `<div class="popup popup-pixel"><div class="popup-titulo">Biomassa ${bio.ano}: ${nf1.format(v)} Mg/ha</div>
-      <p class="nota">Pixel de 30 m · ≈ ${nf1.format(v * 0.47)} t de carbono por hectare · erro típico de ±25 Mg/ha</p></div>`;
+    const c = v * FATOR_C;
+    return bio.variavel === "carbono"
+      ? caixa(`Carbono acima do solo ${bio.ano}: ${nf1.format(c)} t C/ha`,
+        `≈ ${nf1.format(c * FATOR_CO2)} t CO₂eq/ha · biomassa de ${nf1.format(v)} Mg/ha · pixel de 30 m · erro típico de ±12 t C/ha`)
+      : caixa(`Biomassa ${bio.ano}: ${nf1.format(v)} Mg/ha`,
+        `Pixel de 30 m · ≈ ${nf1.format(v * FATOR_C)} t de carbono por hectare · erro típico de ±25 Mg/ha`);
   }
   const ruido = v >= RUIDO_TEND[0] && v <= RUIDO_TEND[1];
-  return `<div class="popup popup-pixel"><div class="popup-titulo">Tendência 2016–2025: ${v > 0 ? "+" : ""}${nf1.format(v)} Mg/ha por ano</div>
-    <p class="nota">${ruido ? "Dentro da faixa de ruído de um pixel isolado." : "Pixel de 30 m; compare com a vizinhança antes de concluir."}</p></div>`;
+  const f = VARIAVEIS[bio.variavel];
+  return caixa(`Tendência 2016–2025: ${sinal(v * f.fator)} ${f.unid} por ano`,
+    ruido ? "Dentro da faixa de ruído de um pixel isolado." : "Pixel de 30 m; compare com a vizinhança antes de concluir.");
+}
+
+// Série anual da biomassa média do polígono (A-9), com o ano do edital marcado
+function graficoSerie(p) {
+  const pts = BIO_ANOS.map((a) => [a, p[`b${a}`]]).filter(([, v]) => typeof v === "number" && Number.isFinite(v));
+  if (pts.length < 2) return "";
+  const L = 240, A = 64, m = { e: 26, d: 6, s: 6, i: 16 };
+  const vs = pts.map(([, v]) => v);
+  const lo = Math.floor(Math.min(0, ...vs) / 10) * 10, hi = Math.max(10, Math.ceil(Math.max(...vs) / 10) * 10);
+  const x = (a) => m.e + ((a - BIO_ANOS[0]) / (BIO_ANOS.length - 1)) * (L - m.e - m.d);
+  const y = (v) => m.s + (1 - (v - lo) / (hi - lo)) * (A - m.s - m.i);
+  const ed = Number(p.coorte);
+  const marca = ed >= BIO_ANOS[0] && ed <= BIO_ANOS[BIO_ANOS.length - 1]
+    ? `<line x1="${x(ed)}" x2="${x(ed)}" y1="${m.s}" y2="${A - m.i}" stroke="#9c9c9c" stroke-dasharray="3 2"/>
+       <text x="${x(ed) + 3}" y="${m.s + 8}" class="serie-rotulo">edital</text>` : "";
+  return `<svg class="serie" viewBox="0 0 ${L} ${A}" role="img" aria-label="Biomassa média do polígono de 2016 a 2025">
+    <text x="${m.e - 4}" y="${y(hi) + 4}" text-anchor="end" class="serie-rotulo">${hi}</text>
+    <text x="${m.e - 4}" y="${y(lo)}" text-anchor="end" class="serie-rotulo">${lo}</text>
+    <line x1="${m.e}" x2="${L - m.d}" y1="${y(lo)}" y2="${y(lo)}" stroke="#e6e6e6"/>${marca}
+    <polyline fill="none" stroke="#2a9d4a" stroke-width="2" points="${pts.map(([a, v]) => `${x(a)},${y(v)}`).join(" ")}"/>
+    <text x="${m.e}" y="${A - 3}" class="serie-rotulo">2016</text>
+    <text x="${L - m.d}" y="${A - 3}" text-anchor="end" class="serie-rotulo">2025</text></svg>`;
+}
+
+function htmlSerie(p) {
+  if (typeof p.dbio_mgha !== "number") {
+    return `<p class="nota">Sem série de biomassa: polígono pequeno demais para o mapa de 30 m.</p>`;
+  }
+  return `<div class="serie-caixa"><div class="serie-titulo">Biomassa média do polígono (Mg/ha)</div>${graficoSerie(p)}
+    <p class="nota">${p.ano_pre_v2} → 2025: ${nf1.format(p.bio_pre_mgha)} → ${nf1.format(p.bio_pos_mgha)} Mg/ha
+    (${sinal(p.dbio_mgha)}; ≈ ${sinal(p.dco2_tha)} t CO₂eq/ha). Variação do mapa, não efeito do programa: para isso o
+    projeto compara com áreas-controle.</p></div>`;
 }
 
 function htmlPoligonos(feats) {
@@ -390,7 +465,7 @@ function htmlPoligonos(feats) {
         <dt>Área</dt><dd>${nf1.format(p.area_ha)} ha</dd>
         <dt>Município</dt><dd>${esc(p.nm_mun)}</dd>
         <dt>Código</dt><dd class="codigo">${esc(p.cod_feicao)}</dd>
-      </dl>
+      </dl>${feats.length === 1 ? htmlSerie(p) : ""}
     </div>`).join("")}</div>`;
 }
 
@@ -403,7 +478,7 @@ function htmlMunicipio(props) {
   return `<div class="popup"><div class="popup-titulo">${esc(props.nm_mun)}</div>
     <dl><dt>Área apoiada</dt><dd>${ha(v.area)} ha (${nf1.format(pct)}% do município)</dd>
     <dt>Polígonos</dt><dd>${nf0.format(v.n)}</dd>${linhas}</dl>
-    <p class="nota">Aproxime o mapa para ver os polígonos.</p></div>`;
+    ${mapa.getZoom() < ZOOM_POLIGONOS ? '<p class="nota">Aproxime o mapa para ver os polígonos.</p>' : ""}</div>`;
 }
 
 function enquadrarMunicipio() {
@@ -495,12 +570,32 @@ function desenharLegenda() {
   const blocoMun = `<div class="legenda-bloco ${zoom >= ZOOM_POLIGONOS + 1 ? "apagado" : ""}">
     <h4>Área apoiada por município (ha)</h4>
     <ul>${faixas}<li><span class="amostra vazia"></span>Sem área apoiada</li></ul></div>`;
-  const blocoPol = `<div class="legenda-bloco ${zoom < ZOOM_POLIGONOS ? "apagado" : ""}">
-    <h4>Polígonos${zoom < ZOOM_POLIGONOS ? " (aproxime o mapa)" : ""}</h4>
-    <ul>${bio.ligado
-      ? `<li><span class="amostra vazia" style="box-shadow:inset 0 0 0 2px #191919"></span>Áreas apoiadas (só contorno; clique para ver a modalidade)</li>`
-      : R.grupos.map((g) => `<li><span class="amostra contorno" style="background:${g.cor}"></span>${esc(g.rotulo)}</li>`).join("")}</ul></div>`;
+  const apagado = zoom < ZOOM_POLIGONOS ? "apagado" : "";
+  const titulo = `Polígonos${zoom < ZOOM_POLIGONOS ? " (aproxime o mapa)" : ""}`;
+  let blocoPol;
+  if (bio.ligado) {
+    blocoPol = `<div class="legenda-bloco ${apagado}"><h4>${titulo}</h4><ul>
+      <li><span class="amostra vazia" style="box-shadow:inset 0 0 0 2px #191919"></span>Áreas apoiadas (só contorno; clique para ver a modalidade)</li></ul></div>`;
+  } else if (corPoligonos.modo === "variacao") {
+    blocoPol = `<div class="legenda-bloco ${apagado}"><h4>${titulo}: variação da biomassa até 2025 (Mg/ha)</h4>
+      ${barra(RAMPA_VAR, [-20, -10, 0, 10, 20], (m) => (m === 20 ? "+20+" : m === -20 ? "−20−" : sinalInt(m)))}
+      <div class="extremos"><span>perda</span><span>ganho</span></div>
+      <ul><li><span class="amostra" style="background:#bdbdbd"></span>Sem série (polígono pequeno)</li></ul>
+      <p class="nota">Do ano anterior ao edital até 2025. Variação do mapa, não efeito do programa.</p></div>`;
+  } else {
+    blocoPol = `<div class="legenda-bloco ${apagado}"><h4>${titulo}</h4>
+      <ul>${R.grupos.map((g) => `<li><span class="amostra contorno" style="background:${g.cor}"></span>${esc(g.rotulo)}</li>`).join("")}</ul></div>`;
+  }
   $("legenda").innerHTML = (bio.ligado ? blocoBiomassa() : blocoMun) + blocoPol;
+}
+
+const sinalInt = (m) => `${m > 0 ? "+" : m < 0 ? "−" : ""}${Math.abs(m)}`;
+// Barra de cores com marcas: rampa [[valor, cor]], marcas nos valores da rampa, rótulo de cada marca
+function barra(rampa, marcas, rotulo) {
+  const a = rampa[0][0], b = rampa[rampa.length - 1][0];
+  const pos = (v) => (100 * (v - a)) / (b - a);
+  return `<div class="gradiente" style="background:${gradiente(rampa)}"></div>
+    <div class="marcas">${marcas.map((m) => `<span style="left:${pos(m)}%">${rotulo(m)}</span>`).join("")}</div>`;
 }
 
 function gradiente(rampa) {
@@ -509,20 +604,24 @@ function gradiente(rampa) {
 }
 
 function blocoBiomassa() {
-  if (bio.modo === "ano") {
-    const marcas = [0, 25, 50, 75, 100, 125];
-    return `<div class="legenda-bloco"><h4>Biomassa acima do solo ${bio.ano} (Mg/ha)</h4>
-      <div class="gradiente" style="background:${gradiente(RAMPA_BIO)}"></div>
-      <div class="marcas">${marcas.map((m) => `<span style="left:${(100 * m) / 125}%">${m === 125 ? "125+" : m}</span>`).join("")}</div>
-      <p class="nota">Modelo v2, pixel de 30 m. Sem cor: sem estimativa.</p></div>`;
+  const f = VARIAVEIS[bio.variavel];
+  if (bio.variavel === "solo") {
+    return `<div class="legenda-bloco"><h4>${f.nome} ${anoSolo()} (t C/ha)</h4>
+      ${barra(RAMPA_SOLO, [30, 50, 70, 90, 110], (m) => (m === 110 ? "110+" : m === 30 ? "≤30" : m))}
+      <p class="nota">MapBiomas Solo, coleção 3, pixel de 30 m. Estimativa modelada; muda pouco de um ano para outro.</p></div>`;
   }
-  const a = RAMPA_TEND[0][0], b = RAMPA_TEND[RAMPA_TEND.length - 1][0];
-  const pos = (v) => (100 * (v - a)) / (b - a);
-  return `<div class="legenda-bloco"><h4>Tendência 2016–2025 (Mg/ha por ano)</h4>
-    <div class="gradiente" style="background:${gradiente(RAMPA_TEND)}"></div>
-    <div class="marcas">${[-4, -2, 0, 2, 4].map((m) => `<span style="left:${pos(m)}%">${m > 0 ? "+" : m < 0 ? "−" : ""}${Math.abs(m)}</span>`).join("")}</div>
+  // carbono acima do solo: os mesmos tiles da biomassa, com as marcas convertidas (× 0,47)
+  const conv = (m) => (f.fator === 1 ? m : Math.round(m * f.fator * 10) / 10);
+  if (bio.modo === "ano") {
+    return `<div class="legenda-bloco"><h4>${f.nome} ${bio.ano} (${f.unid})</h4>
+      ${barra(RAMPA_BIO, [0, 25, 50, 75, 100, 125], (m) => `${nf0.format(conv(m))}${m === 125 ? "+" : ""}`)}
+      <p class="nota">Modelo v2, pixel de 30 m.${f.fator === 1 ? "" : " Carbono = 0,47 × biomassa; CO₂eq = 3,67 × carbono."} Sem cor: sem estimativa.</p></div>`;
+  }
+  const ruido = RUIDO_TEND.map((v) => sinal(v * f.fator)).join(" a ");
+  return `<div class="legenda-bloco"><h4>Tendência 2016–2025 (${f.unid} por ano)</h4>
+    ${barra(RAMPA_TEND, [-4, -2, 0, 2, 4], (m) => (f.fator === 1 ? sinalInt(m) : sinal(m * f.fator)))}
     <div class="extremos"><span>perda</span><span>ganho</span></div>
-    <p class="nota">Faixa clara (−1 a +1,5): ruído num pixel isolado.</p></div>`;
+    <p class="nota">Faixa clara (${ruido}): ruído num pixel isolado.</p></div>`;
 }
 
 // Recria a fonte da biomassa a cada troca de camada (ano ou tendência), em vez de setTiles: assim não sobra
@@ -605,8 +704,10 @@ function desenharDownloads() {
     botao("csv", "Tabela filtrada (CSV)", "atributos, sem geometria"),
     botao("geojson", "Polígonos filtrados (GeoJSON)", "WGS 84"),
     link(`${DADOS}/downloads/reflorestar_webgis.gpkg`, "Base completa (GeoPackage)", "polígonos e resumo por município"),
-    link(`${COGS}/${camadaBio()}.tif`, bio.modo === "ano" ? `Mapa de biomassa ${bio.ano} (GeoTIFF)` : "Mapa de tendência 2016–2025 (GeoTIFF)",
-      "COG, Mg/ha, ~230 MB"),
+    bio.variavel === "solo"
+      ? link(`${COGS}/${SOLO_COG}.tif`, "Carbono no solo 2016–2024 (GeoTIFF)", "COG, t C/ha, uma banda por ano, ~400 MB")
+      : link(`${COGS}/${camadaBio()}.tif`, bio.modo === "ano" ? `Mapa de biomassa ${bio.ano} (GeoTIFF)` : "Mapa de tendência 2016–2025 (GeoTIFF)",
+        `COG, Mg/ha${bio.variavel === "carbono" ? " (carbono = 0,47 × biomassa)" : ""}, ~230 MB`),
     link(`${DADOS}/downloads/LEIAME.txt`, "Descrição dos campos (LEIAME)", "e como citar"),
   ].join("");
 }
@@ -624,16 +725,45 @@ function ligarInterface() {
     if (b) baixarFiltrado(b.dataset.baixar, b);
   });
   $("bio-anos").innerHTML = BIO_ANOS.map((a) => `<option value="${a}"></option>`).join("");
-  $("bio-ligar").addEventListener("change", (ev) => {
-    bio.ligado = ev.target.checked;
+  // camada raster: nenhuma, biomassa, carbono acima do solo ou carbono do solo (uma por vez)
+  const ajustarAno = () => {
+    const anos = bio.variavel === "solo" ? SOLO_ANOS : BIO_ANOS;
+    const ano = $("bio-ano");
+    ano.min = String(anos[0]);
+    ano.max = String(anos[anos.length - 1]);
+    bio.ano = Math.min(Math.max(bio.ano, anos[0]), anos[anos.length - 1]);
+    ano.value = String(bio.ano);
+    $("bio-ano-valor").value = String(bio.ano);
+    $("bio-anos").innerHTML = anos.map((a) => `<option value="${a}"></option>`).join("");
+    $("bio-escala-anos").innerHTML = `<span>${anos[0]}</span><span>${anos[anos.length - 1]}</span>`;
+  };
+  document.querySelectorAll('input[name="camada-raster"]').forEach((r) => r.addEventListener("change", (ev) => {
+    bio.ligado = ev.target.value !== "";
+    if (bio.ligado) bio.variavel = ev.target.value;
     $("bio-controles").hidden = !bio.ligado;
+    $("bio-periodo").hidden = bio.variavel === "solo";
+    $("bio-ano-caixa").hidden = bio.variavel !== "solo" && bio.modo !== "ano";
+    $("aviso-biomassa").hidden = bio.variavel === "solo";
+    $("aviso-solo").hidden = bio.variavel !== "solo";
+    ajustarAno();
+    popup?.remove();
     atualizarBiomassa();
-  });
+  }));
+  // cor dos polígonos: modalidade ou variação da biomassa (A-9)
+  const corPol = (m) => {
+    corPoligonos.modo = m;
+    $("pol-cor-mod").setAttribute("aria-pressed", String(m === "modalidade"));
+    $("pol-cor-var").setAttribute("aria-pressed", String(m === "variacao"));
+    if (mapaPronto) estiloPoligonos();
+    desenharLegenda();
+  };
+  $("pol-cor-mod").addEventListener("click", () => corPol("modalidade"));
+  $("pol-cor-var").addEventListener("click", () => corPol("variacao"));
   const modo = (m) => {
     bio.modo = m;
     $("bio-modo-ano").setAttribute("aria-pressed", String(m === "ano"));
     $("bio-modo-tend").setAttribute("aria-pressed", String(m === "tendencia"));
-    $("bio-ano-caixa").hidden = m !== "ano";
+    $("bio-ano-caixa").hidden = m !== "ano" && bio.variavel !== "solo";
     popup?.remove();
     atualizarBiomassa();
   };

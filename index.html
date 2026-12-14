@@ -55,9 +55,15 @@
 
         <section aria-labelledby="t-indicadores">
           <h2 id="t-indicadores">Indicadores ambientais</h2>
-          <label class="opcao indicador-ligar"><input type="checkbox" id="bio-ligar" />Biomassa acima do solo (Mg/ha)</label>
+          <fieldset class="camadas-raster">
+            <legend class="rotulo">Mapa de fundo (um por vez)</legend>
+            <label class="opcao"><input type="radio" name="camada-raster" value="" checked />Nenhum</label>
+            <label class="opcao"><input type="radio" name="camada-raster" value="biomassa" />Biomassa acima do solo (Mg/ha)</label>
+            <label class="opcao"><input type="radio" name="camada-raster" value="carbono" />Carbono e CO₂ acima do solo (t/ha)</label>
+            <label class="opcao"><input type="radio" name="camada-raster" value="solo" />Carbono orgânico do solo, 0–30 cm (t C/ha)</label>
+          </fieldset>
           <div class="bio-controles" id="bio-controles" hidden>
-            <div class="periodo" role="group" aria-label="Camada de biomassa">
+            <div class="periodo" id="bio-periodo" role="group" aria-label="Período">
               <button type="button" id="bio-modo-ano" aria-pressed="true">Por ano</button>
               <button type="button" id="bio-modo-tend" aria-pressed="false">Tendência 2016–2025</button>
             </div>
@@ -65,24 +71,37 @@
               <label class="rotulo" for="bio-ano">Ano: <output id="bio-ano-valor" for="bio-ano">2025</output></label>
               <input type="range" id="bio-ano" min="2016" max="2025" step="1" value="2025" list="bio-anos" />
               <datalist id="bio-anos"></datalist>
-              <div class="escala-anos" aria-hidden="true"><span>2016</span><span>2025</span></div>
+              <div class="escala-anos" id="bio-escala-anos" aria-hidden="true"><span>2016</span><span>2025</span></div>
             </div>
             <div class="controle">
               <label class="rotulo" for="bio-opacidade">Opacidade da camada</label>
               <input type="range" id="bio-opacidade" min="0.3" max="1" step="0.05" value="0.85" />
             </div>
-            <div class="aviso" role="note">
+            <div class="aviso" role="note" id="aviso-biomassa">
               <strong>Leia antes de interpretar</strong>
               <ul>
-                <li>Valores estimados por modelo, com erro típico de ±25 Mg/ha num pixel.</li>
+                <li>Valores estimados por modelo, com erro típico de ±25 Mg/ha (±12 t C/ha) num pixel.</li>
                 <li>Florestas densas aparecem com menos biomassa do que têm.</li>
                 <li>A tendência de um pixel isolado pode ser ruído: compare áreas, não pixels.</li>
               </ul>
               <button type="button" class="link" id="bio-saiba-mais">Como o mapa foi feito</button>
             </div>
+            <div class="aviso" role="note" id="aviso-solo" hidden>
+              <strong>Leia antes de interpretar</strong>
+              <ul>
+                <li>Mapa do MapBiomas Solo, modelado a partir do solo, do clima e do uso da terra; não é medição.</li>
+                <li>Muda pouco de um ano para outro e acompanha a mudança de uso: não mede sequestro no solo.</li>
+              </ul>
+            </div>
+          </div>
+          <div class="controle">
+            <span class="rotulo">Cor dos polígonos</span>
+            <div class="periodo" role="group" aria-label="Cor dos polígonos">
+              <button type="button" id="pol-cor-mod" aria-pressed="true">Modalidade</button>
+              <button type="button" id="pol-cor-var" aria-pressed="false">Variação da biomassa</button>
+            </div>
           </div>
           <ul class="indicadores">
-            <li><input type="checkbox" disabled id="ind-carbono" /><label for="ind-carbono">Carbono e CO₂ equivalente (t/ha)</label></li>
             <li><input type="checkbox" disabled id="ind-paisagem" /><label for="ind-paisagem">Estrutura da paisagem</label></li>
             <li><input type="checkbox" disabled id="ind-infiltracao" /><label for="ind-infiltracao">Infiltração potencial de água (mm)</label></li>
           </ul>
@@ -109,7 +128,7 @@
         do Governo do Espírito Santo. Ele faz parte do projeto <em>Avaliação Geoespacial de Políticas Públicas com Visualização em WebGIS</em>,
         executado pelo Instituto Nacional da Mata Atlântica (INMA) com apoio da Fundação de Amparo à Pesquisa e Inovação do Espírito Santo
         (FAPES), Edital FAPES 13/2025 Universal, Termo de Outorga 1583/2025.</p>
-      <p>Os indicadores de carbono, estrutura da paisagem e infiltração de água serão publicados aqui à medida que as análises forem concluídas.</p>
+      <p>Os indicadores de estrutura da paisagem e infiltração de água serão publicados aqui à medida que as análises forem concluídas.</p>
       <h3 id="sobre-biomassa">Biomassa acima do solo (modelo v2, versão preliminar)</h3>
       <p>Mapas anuais de 2016 a 2025, com pixel de 30 m, estimados por um modelo de <em>Random Forest</em> a partir de imagens
         Landsat 8/9 (mediana do ano), Sentinel-1 e ALOS-2 PALSAR-2 (radar) e do relevo (NASADEM). O modelo foi calibrado com
@@ -124,12 +143,24 @@
         Os valores de cada ano oscilam juntos com o clima e as imagens; num pixel isolado, uma tendência entre cerca de −1 e
         +1,5 Mg/ha por ano não se distingue do ruído. Para avaliar o programa, o projeto compara as áreas apoiadas com áreas
         ainda não apoiadas, no mesmo período e no mesmo município, em vez de olhar pixels isolados.</p>
+      <h3>Carbono e CO₂ acima do solo</h3>
+      <p>Calculados a partir da biomassa: carbono = 0,47 × biomassa; CO₂ equivalente = 44/12 × carbono. Valem as mesmas
+        limitações da biomassa (erro típico de ±12 t C/ha num pixel).</p>
+      <h3>Variação da biomassa por polígono</h3>
+      <p>Média dos pixels de cada polígono, do ano anterior ao edital (ou 2016, o primeiro mapa) até 2025. Polígonos com
+        poucos pixels de 30 m ficam sem série (cinza). É a variação vista no mapa, não o efeito do programa: o projeto
+        estima o efeito comparando cada área apoiada com áreas parecidas fora do programa.</p>
+      <h3>Carbono orgânico do solo (0–30 cm)</h3>
+      <p>MapBiomas Solo, coleção 3, de 2016 a 2024, em t C/ha. É um mapa modelado a partir do solo, do clima e do uso da
+        terra; a mudança de um ano para outro acompanha a mudança de uso e não é uma medida independente de sequestro de
+        carbono no solo.</p>
       <h3>Dados</h3>
       <ul>
         <li>Polígonos: Programa Reflorestar (SEAMA), base de julho de 2026.</li>
         <li>Limites municipais: IBGE, malha municipal 2024.</li>
         <li>Biomassa: modelo do projeto com dados do IFN-ES (SFB), Landsat (USGS/NASA), Sentinel-1 (ESA/Copernicus),
           ALOS-2 PALSAR-2 (JAXA), NASADEM (NASA) e MapBiomas, processados no Google Earth Engine.</li>
+        <li>Carbono orgânico do solo: MapBiomas Solo, coleção 3.</li>
         <li>Mapa-base: © colaboradores do OpenStreetMap.</li>
       </ul>
       <h3>Privacidade</h3>
