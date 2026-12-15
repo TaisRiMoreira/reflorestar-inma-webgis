@@ -63,6 +63,10 @@ const VARIAVEIS = {
 const nf0 = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 0 });
 const nf1 = new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const ha = (v) => (v >= 100 ? nf0.format(v) : nf1.format(v));
+const reais = (v) => (v >= 1e9 ? `R$ ${nf1.format(v / 1e9)} bi` : v >= 1e8 ? `R$ ${nf0.format(v / 1e6)} mi`
+  : v >= 1e6 ? `R$ ${nf1.format(v / 1e6)} mi` : `R$ ${nf0.format(v / 1e3)} mil`);
+const CURTO = { floresta_em_pe: "Floresta em pé", recuperacao_plantio: "Plantio", regeneracao_natural: "Regeneração",
+  saf: "SAF", silvipastoril: "Silvipastoril", floresta_manejada: "Fl. manejada" };
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const $ = (id) => document.getElementById(id);
 
@@ -76,9 +80,19 @@ const estado = { modalidades: new Set(), coortes: new Set(), status: new Set(), 
 // camada raster ligada: biomassa, carbono acima do solo (mesmos tiles, outra unidade) ou carbono do solo
 const bio = { ligado: false, variavel: "biomassa", modo: "ano", ano: BIO_ANOS[BIO_ANOS.length - 1], opacidade: 0.85 };
 const anoSolo = () => Math.min(Math.max(bio.ano, SOLO_ANOS[0]), SOLO_ANOS[SOLO_ANOS.length - 1]);
-const camadaBio = () => (bio.variavel === "solo" ? `solo_carbono_${anoSolo()}`
+// camadas de uso, relevo e zoneamento: títulos, cores e COGs em camadas_legendas.json (script 21)
+const EXTRA = { uso: "uso_cobertura_2025", elevacao: "elevacao", declividade: "declividade" };
+const zon = { camada: "indicada" };
+let LEG = null;
+const ehExtra = () => bio.variavel in EXTRA || bio.variavel === "zoneamento";
+const chaveExtra = () => (bio.variavel === "zoneamento" ? zon.camada : EXTRA[bio.variavel]);
+const camadaBio = () => (ehExtra() ? chaveExtra() : bio.variavel === "solo" ? `solo_carbono_${anoSolo()}`
   : bio.modo === "ano" ? `biomassa_${bio.ano}` : BIO_TENDENCIA);
-const cogBio = () => (bio.variavel === "solo" ? SOLO_COG : camadaBio());
+const cogBio = () => (ehExtra() ? LEG[chaveExtra()].cog : bio.variavel === "solo" ? SOLO_COG : camadaBio());
+async function carregarLegendas() {
+  LEG ??= await fetch(`${DADOS}/camadas_legendas.json`).then((r) => r.json());
+  return LEG;
+}
 const corPoligonos = { modo: "modalidade" }; // "modalidade" ou "variacao" (A-9)
 const chaveCoorte = (c) => (c === null || c === undefined ? "ind" : String(c));
 maplibregl.addProtocol("pmtiles", new Protocol().tile);
@@ -221,7 +235,10 @@ function linhasFiltradas() {
 // ---------------------------------------------------------------------------- mapa
 const fonteBio = () => ({
   type: "raster", url: `pmtiles://${DADOS}/${camadaBio()}.pmtiles`, tileSize: 256,
-  attribution: bio.variavel === "solo" ? "Carbono do solo: MapBiomas Solo, coleção 3" : "Biomassa: projeto FAPES 13/2025 (INMA)",
+  attribution: bio.variavel === "solo" ? "Carbono do solo: MapBiomas Solo, coleção 3"
+    : bio.variavel === "uso" ? "Uso e cobertura: MapBiomas, coleção 11"
+      : bio.variavel === "elevacao" || bio.variavel === "declividade" ? "Relevo: NASADEM"
+        : bio.variavel === "zoneamento" ? "Zoneamento: projeto FAPES 13/2025 (INMA)" : "Biomassa: projeto FAPES 13/2025 (INMA)",
 });
 
 // Cor dos polígonos: grupo de modalidade ou variação da biomassa (A-9); sem série (polígono pequeno) = cinza
@@ -491,8 +508,10 @@ async function lerPixel({ lng, lat }) {
   const col = Math.floor((x - ox) / rx);
   const lin = Math.floor((y - oy) / ry);
   if (col < 0 || lin < 0 || col >= img.getWidth() || lin >= img.getHeight()) return "sem";
-  const banda = bio.variavel === "solo" ? SOLO_ANOS.indexOf(anoSolo()) : 0; // carbono do solo: uma banda por ano
+  const L = ehExtra() ? LEG[chaveExtra()] : null;
+  const banda = L ? (L.banda ?? 0) : bio.variavel === "solo" ? SOLO_ANOS.indexOf(anoSolo()) : 0; // solo: uma banda por ano
   const [v] = await img.readRasters({ window: [col, lin, col + 1, lin + 1], samples: [banda], interleave: true });
+  if (L && v === L.nodata) return "sem";
   return Number.isFinite(v) ? v : "sem";
 }
 
@@ -513,6 +532,15 @@ const sinal = (v) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${nf1.format(Math.abs(v
 function htmlPixel(v) {
   if (v === null) return "";
   const caixa = (titulo, nota) => `<div class="popup popup-pixel"><div class="popup-titulo">${titulo}</div><p class="nota">${nota}</p></div>`;
+  if (ehExtra()) {
+    const L = LEG[chaveExtra()];
+    if (v === "sem") return caixa("", "Fora da área avaliada (fora do ES ou dos imóveis do CAR, ou área excluída).");
+    if (L.tipo === "categorias") return caixa(`${L.titulo}: ${esc(L.categorias.find((c) => c.v === v)?.nome ?? `classe ${v}`)}`, L.nota);
+    const x = v * (L.escala ?? 1);
+    const fmt = L.escala && L.escala < 1 ? nf1.format(x) : nf0.format(x);
+    const alto = L.limiar == null ? "" : x >= L.limiar ? " (potencial alto)" : ` (alto a partir de ${L.limiar})`;
+    return caixa(`${L.titulo}: ${fmt}${L.unid === "(0–100)" ? "" : ` ${L.unid}`}${alto}`, L.nota);
+  }
   if (v === "sem") {
     return caixa("", bio.variavel === "solo" ? "Sem estimativa de carbono do solo neste ponto."
       : "Sem estimativa de biomassa neste ponto (área urbana, água, mineração ou afloramento).");
@@ -626,7 +654,64 @@ function htmlMunicipio(props) {
   return `<div class="popup"><div class="popup-titulo">${esc(props.nm_mun)}</div>
     <dl><dt>Área apoiada</dt><dd>${ha(v.area)} ha (${nf1.format(pct)}% do município)</dd>
     <dt>Polígonos</dt><dd>${nf0.format(v.n)}</dd>${linhas}</dl>
-    ${mapa.getZoom() < ZOOM_POLIGONOS ? '<p class="nota">Aproxime o mapa para ver os polígonos.</p>' : ""}</div>`;
+    ${mapa.getZoom() < ZOOM_POLIGONOS ? '<p class="nota">Aproxime o mapa para ver os polígonos.</p>' : ""}${linkPotencial(props)}</div>`;
+}
+
+function linkPotencial(props) {
+  const d = POT?.municipios[props.cd_mun];
+  if (!d) return "";
+  return `<p class="nota">Potencial para o Reflorestar: ${ha(d.cenario_ha)} ha no cenário.
+    <button class="link" data-ver-mun="${esc(props.cd_mun)}">Ver no painel</button></p>`;
+}
+
+// ---------------------------------------------------------------------------- potencial por município
+let POT = null;
+let carregandoPot = null;
+function desenharPotencial() {
+  const caixa = $("potencial");
+  if (!POT) {
+    caixa.innerHTML = '<p class="nota">Carregando…</p>';
+    carregandoPot ??= fetch(`${DADOS}/municipios_potencial.json`).then((r) => r.json())
+      .then((j) => { POT = j; desenharPotencial(); })
+      .catch(() => { caixa.innerHTML = '<p class="nota">Não foi possível carregar o potencial.</p>'; });
+    return;
+  }
+  const d = estado.municipio ? POT.municipios[estado.municipio] : POT.estado;
+  if (!d) {
+    caixa.innerHTML = '<p class="nota">Sem imóveis do CAR avaliados neste município.</p>';
+    return;
+  }
+  const linhas = POT.modalidades.map(({ id, rotulo }) => {
+    const m = d.mod[id];
+    const cor = R.grupo[R.grupoDe[id]]?.cor ?? "#999999";
+    return `<tr><th scope="row" title="${esc(rotulo)}"><span class="amostra" style="background:${cor}"></span>${esc(CURTO[id] ?? rotulo)}</th>
+      <td>${ha(m.alto_ha)}</td><td>${nf0.format(m.imoveis)}</td><td>${ha(m.cenario_ha)}</td><td>${ha(m.contratado_ha)}</td></tr>`;
+  }).join("");
+  const pastagem = d.pastagem_degradada_alto_ha == null ? ""
+    : `<dt>Pastagem degradada com potencial alto</dt><dd>${ha(d.pastagem_degradada_alto_ha)} ha</dd>`;
+  caixa.innerHTML = `
+    <p class="pot-titulo">${esc(d.nm)}${d.ciclo2025 ? '<span class="selo">área do ciclo 2025</span>' : ""}</p>
+    <div class="cartoes">
+      <div class="cartao"><span class="valor">${nf0.format(d.imoveis_elegiveis)}</span><span class="rotulo">imóveis elegíveis, de ${nf0.format(d.imoveis)}</span></div>
+      <div class="cartao"><span class="valor">${ha(d.cenario_ha)}</span><span class="rotulo">hectares no cenário</span></div>
+      <div class="cartao"><span class="valor">${reais(d.psa_cenario)}</span><span class="rotulo">PSA no cenário (teto)</span></div>
+    </div>
+    <table class="tabela-pot">
+      <thead><tr><th>Modalidade</th><th title="Hectares com potencial alto que cabem nas regras; as modalidades são alternativas para a mesma área e não se somam">Elegível</th>
+        <th title="Imóveis com pelo menos 0,5 ha de potencial alto e elegível">Imóveis</th>
+        <th title="Hectares: cada mancha de uso do imóvel com só a modalidade mais indicada; soma-se">Cenário</th>
+        <th title="Hectares em polígonos do Reflorestar, todos os editais, menos os rescindidos">Contratado</th></tr></thead>
+      <tbody>${linhas}</tbody>
+    </table>
+    <p class="nota">Elegível, cenário e contratado em hectares. Passe o mouse nos títulos para ver o que cada coluna mede.</p>
+    <dl class="pot-extra">
+      <dt>APP a recompor com potencial alto</dt><dd>${ha(d.app_rec_alto_ha)} de ${ha(d.app_rec_ha)} ha</dd>
+      <dt>Floresta de ${POT.ano_uso_alternativo} convertida em uso (não elegível)</dt><dd>${ha(d.supressao_ha)} ha</dd>
+      ${pastagem}
+    </dl>
+    <details class="pot-notas"><summary>Como ler estes números</summary><ul>
+      ${POT.avisos.map((a) => `<li>${esc(a)}</li>`).join("")}
+    </ul></details>`;
 }
 
 function enquadrarMunicipio() {
@@ -665,6 +750,7 @@ function atualizar() {
     porMun.set(l[i.cd_mun], u);
   }
   R.porMun = porMun;
+  desenharPotencial();
 
   $("cartoes").innerHTML = `
     <div class="cartao"><span class="valor">${nf0.format(n)}</span><span class="rotulo">polígonos</span></div>
@@ -762,6 +848,14 @@ function gradiente(rampa) {
 }
 
 function blocoBiomassa() {
+  if (ehExtra()) {
+    const L = LEG[chaveExtra()];
+    const corpo = L.tipo === "categorias"
+      ? `<ul class="legenda-cat">${L.categorias.map((c) => `<li><span class="amostra" style="background:${c.cor}"></span>${esc(c.nome)}</li>`).join("")}</ul>`
+      : barra(L.rampa, L.marcas, (m) => nf0.format(m)) + (L.limiar == null ? "" : `<p class="nota">Potencial alto a partir de ${L.limiar}.</p>`);
+    return `<div class="legenda-bloco"><h4>${esc(L.titulo)}${L.unid && L.unid !== "(0–100)" ? ` (${esc(L.unid)})` : ""}</h4>${corpo}
+      <p class="nota">${esc(L.nota)}</p></div>`;
+  }
   const f = VARIAVEIS[bio.variavel];
   if (bio.variavel === "solo") {
     return `<div class="legenda-bloco"><h4>${f.nome} ${anoSolo()} (t C/ha)</h4>
@@ -858,11 +952,14 @@ function desenharDownloads() {
   const botao = (formato, rotulo, desc) => vazio
     ? `<li><span class="desativado">${rotulo}</span> <span class="nota">${desc}</span></li>`
     : `<li><button type="button" class="link" data-baixar="${formato}">${rotulo}</button> <span class="nota">${desc}</span></li>`;
+  const L = ehExtra() && LEG ? LEG[chaveExtra()] : null;
   $("downloads").innerHTML = [
     botao("csv", "Tabela filtrada (CSV)", "atributos, sem geometria"),
     botao("geojson", "Polígonos filtrados (GeoJSON)", "WGS 84"),
     link(`${DADOS}/downloads/reflorestar_webgis.gpkg`, "Base completa (GeoPackage)", "polígonos e resumo por município"),
-    bio.variavel === "solo"
+    L ? link(`${COGS}/${L.cog}.tif`, `${esc(L.cog === "relevo" ? "Relevo: elevação e declividade" : L.titulo)} (GeoTIFF)`,
+      L.cog === "relevo" ? "COG, 2 bandas: m e décimos de grau" : "COG, 30 m, SIRGAS 2000 / UTM 24S")
+      : bio.variavel === "solo"
       ? link(`${COGS}/${SOLO_COG}.tif`, "Carbono no solo 2016–2024 (GeoTIFF)", "COG, t C/ha, uma banda por ano, ~400 MB")
       : link(`${COGS}/${camadaBio()}.tif`, bio.modo === "ano" ? `Mapa de biomassa ${bio.ano} (GeoTIFF)` : "Mapa de tendência 2016–2025 (GeoTIFF)",
         `COG, Mg/ha${bio.variavel === "carbono" ? " (carbono = 0,47 × biomassa)" : ""}, ~230 MB`),
@@ -882,6 +979,20 @@ function ligarInterface() {
     const b = ev.target.closest("[data-baixar]");
     if (b) baixarFiltrado(b.dataset.baixar, b);
   });
+  $("pot-saiba-mais").addEventListener("click", () => {
+    sobre.showModal();
+    $("sobre-potencial").scrollIntoView({ block: "start" });
+  });
+  document.addEventListener("click", (ev) => {
+    const b = ev.target.closest("[data-ver-mun]");
+    if (!b) return;
+    estado.municipio = b.dataset.verMun;
+    $("municipio").value = estado.municipio;
+    popup?.remove();
+    enquadrarMunicipio();
+    atualizar();
+    $("t-potencial").scrollIntoView({ block: "start", behavior: "smooth" });
+  });
   $("bio-anos").innerHTML = BIO_ANOS.map((a) => `<option value="${a}"></option>`).join("");
   // camada raster: nenhuma, biomassa, carbono acima do solo ou carbono do solo (uma por vez)
   const ajustarAno = () => {
@@ -895,13 +1006,25 @@ function ligarInterface() {
     $("bio-anos").innerHTML = anos.map((a) => `<option value="${a}"></option>`).join("");
     $("bio-escala-anos").innerHTML = `<span>${anos[0]}</span><span>${anos[anos.length - 1]}</span>`;
   };
-  document.querySelectorAll('input[name="camada-raster"]').forEach((r) => r.addEventListener("change", (ev) => {
+  $("zon-camada").innerHTML = `<option value="indicada">Modalidade mais indicada</option>`
+    + Object.entries(CURTO).map(([m, n]) => `<option value="potencial_${m}">Potencial: ${esc(n)}</option>`).join("");
+  $("zon-camada").addEventListener("change", (ev) => {
+    zon.camada = ev.target.value;
+    popup?.remove();
+    atualizarBiomassa();
+  });
+  document.querySelectorAll('input[name="camada-raster"]').forEach((r) => r.addEventListener("change", async (ev) => {
     bio.ligado = ev.target.value !== "";
     if (bio.ligado) bio.variavel = ev.target.value;
+    if (bio.ligado && ehExtra()) {
+      try { await carregarLegendas(); } catch { bio.ligado = false; return; }
+    }
+    const extra = bio.ligado && ehExtra();
     $("bio-controles").hidden = !bio.ligado;
-    $("bio-periodo").hidden = bio.variavel === "solo";
-    $("bio-ano-caixa").hidden = bio.variavel !== "solo" && bio.modo !== "ano";
-    $("aviso-biomassa").hidden = bio.variavel === "solo";
+    $("zon-controles").hidden = !(bio.ligado && bio.variavel === "zoneamento");
+    $("bio-periodo").hidden = bio.variavel === "solo" || extra;
+    $("bio-ano-caixa").hidden = extra || (bio.variavel !== "solo" && bio.modo !== "ano");
+    $("aviso-biomassa").hidden = bio.variavel === "solo" || extra;
     $("aviso-solo").hidden = bio.variavel !== "solo";
     ajustarAno();
     popup?.remove();

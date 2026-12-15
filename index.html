@@ -29,6 +29,12 @@
           <div class="barras" id="barras" role="table" aria-label="Área apoiada por modalidade"></div>
         </section>
 
+        <section aria-labelledby="t-potencial">
+          <h2 id="t-potencial">Potencial para o Reflorestar</h2>
+          <p class="nota">Escolha um município no filtro abaixo ou no mapa. <button class="link" id="pot-saiba-mais">Como foi calculado</button></p>
+          <div id="potencial" aria-live="polite"></div>
+        </section>
+
         <section aria-labelledby="t-filtros">
           <div class="cabecalho-secao">
             <h2 id="t-filtros">Filtros</h2>
@@ -61,7 +67,15 @@
             <label class="opcao"><input type="radio" name="camada-raster" value="biomassa" />Biomassa acima do solo (Mg/ha)</label>
             <label class="opcao"><input type="radio" name="camada-raster" value="carbono" />Carbono e CO₂ acima do solo (t/ha)</label>
             <label class="opcao"><input type="radio" name="camada-raster" value="solo" />Carbono orgânico do solo, 0–30 cm (t C/ha)</label>
+            <label class="opcao"><input type="radio" name="camada-raster" value="uso" />Uso e cobertura da terra 2025 (MapBiomas)</label>
+            <label class="opcao"><input type="radio" name="camada-raster" value="elevacao" />Elevação (m)</label>
+            <label class="opcao"><input type="radio" name="camada-raster" value="declividade" />Declividade (°)</label>
+            <label class="opcao"><input type="radio" name="camada-raster" value="zoneamento" />Zoneamento do Reflorestar (protótipo)</label>
           </fieldset>
+          <div class="controle" id="zon-controles" hidden>
+            <label class="rotulo" for="zon-camada">Camada do zoneamento</label>
+            <select id="zon-camada"></select>
+          </div>
           <div class="bio-controles" id="bio-controles" hidden>
             <div class="periodo" id="bio-periodo" role="group" aria-label="Período">
               <button type="button" id="bio-modo-ano" aria-pressed="true">Por ano</button>
@@ -168,6 +182,18 @@
         12.651/2012) do Espírito Santo, da base pública do SICAR (Serviço Florestal Brasileiro), carga de 14/12/2026, sem
         os cadastros cancelados. São informações autodeclaradas pelos proprietários; a maior parte aguarda análise do
         órgão ambiental e pode mudar.</p>
+      <h3 id="sobre-potencial">Potencial para o Reflorestar</h3>
+      <p>Para cada município, quanto dos imóveis rurais do CAR tem potencial alto para cada modalidade e cabe nas regras do
+        programa (Edital do ciclo 2025 e Portaria SEAMA 009-R/2025). O potencial vem de um modelo que compara cada lugar com os
+        lugares onde a modalidade já foi implantada pelo Reflorestar (editais de 2013 a 2023), usando relevo, clima, solo, uso
+        da terra e o CAR. As regras aplicadas: restauração só em área que já era de uso agropecuário (o edital pede 2008; aqui,
+        2013, o ano mais antigo disponível) e fora de áreas já apoiadas; área em APP ou mancha contínua de pelo menos 1 ha;
+        pelo menos 0,5 ha por imóvel; os limites de área por imóvel de cada modalidade; SAF e floresta manejada em APP a
+        recompor só em imóveis de até 4 módulos fiscais (aproximação da agricultura familiar); floresta em pé até 10 ha por
+        imóvel. <strong>Potencial alto e elegível</strong> mostra as alternativas de cada modalidade para a mesma área (não
+        se somam). <strong>Cenário</strong> dá a cada mancha de uso do imóvel só a modalidade mais indicada (soma-se). Os
+        valores de PSA são o teto do edital, se todos os imóveis elegíveis aderissem. É uma estimativa para planejamento: a
+        elegibilidade de cada imóvel depende da análise do programa e do projeto técnico.</p>
       <h3>Carbono orgânico do solo (0–30 cm)</h3>
       <p>MapBiomas Solo, coleção 3, de 2016 a 2024, em t C/ha. É um mapa modelado a partir do solo, do clima e do uso da
         terra; a mudança de um ano para outro acompanha a mudança de uso e não é uma medida independente de sequestro de
