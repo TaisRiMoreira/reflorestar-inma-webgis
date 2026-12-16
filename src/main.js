@@ -262,7 +262,8 @@ const carregarLinhaBase = () => (linhaBase ??= fetch(`${DADOS}/baseline_ndvi.jso
   }));
 
 // Polígonos: cor do grupo com contorno escuro de perto; de longe, contorno na cor do grupo para os polígonos
-// pequenos não sumirem. Com a biomassa ligada, só o contorno (halo branco + traço escuro).
+// pequenos não sumirem. Com um mapa de fundo ligado, sem preenchimento (o mapa aparece por dentro): a cor escolhida
+// (modalidade, variação ou controles) vai no contorno, sobre um halo branco.
 const CAMADAS_POLIGONOS = ["refl-preenchimento", "refl-contorno-grupo", "refl-halo", "refl-contorno"];
 const aparecer = (max) => ["interpolate", ["linear"], ["zoom"], ZOOM_POLIGONOS - 0.5, 0, ZOOM_POLIGONOS + 0.5, max];
 const corGrupo = () => ["match", ["get", "grupo_modalidade"], ...R.grupos.flatMap((g) => [g.id, g.cor]), "#999999"];
@@ -291,7 +292,9 @@ function estiloPoligonos() {
   mapa.setLayoutProperty("refl-contorno-grupo", "visibility", so ? "none" : "visible");
   mapa.setPaintProperty("refl-contorno-grupo", "line-opacity", aparecer(1));
   mapa.setLayoutProperty("refl-halo", "visibility", so ? "visible" : "none");
-  mapa.setPaintProperty("refl-contorno", "line-width", so ? 1.1 : 0.6);
+  mapa.setPaintProperty("refl-halo", "line-width", ["interpolate", ["linear"], ["zoom"], ZOOM_POLIGONOS, 2.6, 15, 4.2]);
+  mapa.setPaintProperty("refl-contorno", "line-color", so ? corPoligono() : "#191919");
+  mapa.setPaintProperty("refl-contorno", "line-width", so ? ["interpolate", ["linear"], ["zoom"], ZOOM_POLIGONOS, 1.4, 15, 2.4] : 0.6);
   mapa.setPaintProperty("refl-contorno", "line-opacity", so ? aparecer(1)
     : ["step", ["zoom"], 0, ZOOM_CONTORNO, 0.6]);
 }
@@ -807,24 +810,23 @@ function desenharLegenda() {
   const apagado = zoom < ZOOM_POLIGONOS ? "apagado" : "";
   const titulo = `Polígonos${zoom < ZOOM_POLIGONOS ? " (aproxime o mapa)" : ""}`;
   let blocoPol;
-  if (bio.ligado) {
-    blocoPol = `<div class="legenda-bloco ${apagado}"><h4>${titulo}</h4><ul>
-      <li><span class="amostra vazia" style="box-shadow:inset 0 0 0 2px #191919"></span>Áreas apoiadas (só contorno; clique para ver a modalidade)</li></ul></div>`;
-  } else if (corPoligonos.modo === "controles") {
+  const notaFundo = bio.ligado ? `<p class="nota">Com um mapa de fundo ligado, a cor vai no contorno, e o mapa aparece por dentro.</p>` : "";
+  if (corPoligonos.modo === "controles") {
     blocoPol = `<div class="legenda-bloco ${apagado}"><h4>${titulo}: NDVI em relação às áreas-controle</h4>
       ${barra(RAMPA_NDVI, [-0.1, -0.05, 0, 0.05, 0.1], (m) => (m === 0 ? "0" : `${m > 0 ? "+" : "−"}${new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 2 }).format(Math.abs(m))}`))}
       <div class="extremos"><span>abaixo dos controles</span><span>acima</span></div>
       <ul><li><span class="amostra" style="background:#bdbdbd"></span>Fora da análise (editais antes de 2018 ou sem controle)</li></ul>
-      <p class="nota">Diferença em diferenças do NDVI, polígono a polígono (faixa clara: ±0,025, desprezível). Clique para ver a série.</p></div>`;
+      <p class="nota">Diferença em diferenças do NDVI, polígono a polígono (faixa clara: ±0,025, desprezível). Clique para ver a série.</p>${notaFundo}</div>`;
   } else if (corPoligonos.modo === "variacao") {
     blocoPol = `<div class="legenda-bloco ${apagado}"><h4>${titulo}: variação da biomassa até 2025 (Mg/ha)</h4>
       ${barra(RAMPA_VAR, [-20, -10, 0, 10, 20], (m) => (m === 20 ? "+20+" : m === -20 ? "−20−" : sinalInt(m)))}
       <div class="extremos"><span>perda</span><span>ganho</span></div>
       <ul><li><span class="amostra" style="background:#bdbdbd"></span>Sem série (polígono pequeno)</li></ul>
-      <p class="nota">Do ano anterior ao edital até 2025. Variação do mapa, não efeito do programa.</p></div>`;
+      <p class="nota">Do ano anterior ao edital até 2025. Variação do mapa, não efeito do programa.</p>${notaFundo}</div>`;
   } else {
     blocoPol = `<div class="legenda-bloco ${apagado}"><h4>${titulo}</h4>
-      <ul>${R.grupos.map((g) => `<li><span class="amostra contorno" style="background:${g.cor}"></span>${esc(g.rotulo)}</li>`).join("")}</ul></div>`;
+      <ul>${R.grupos.map((g) => `<li><span class="amostra ${bio.ligado ? "vazia" : "contorno"}" style="${bio.ligado
+        ? `box-shadow:inset 0 0 0 3px ${g.cor}` : `background:${g.cor}`}"></span>${esc(g.rotulo)}</li>`).join("")}</ul>${notaFundo}</div>`;
   }
   const blocoCar = carLigadas.size ? `<div class="legenda-bloco ${zoom < ZOOM_CAR ? "apagado" : ""}">
     <h4>CAR${zoom < ZOOM_CAR ? " (aproxime o mapa)" : ""}</h4>
