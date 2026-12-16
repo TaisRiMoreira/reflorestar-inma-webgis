@@ -213,3 +213,8 @@ dialog h3 { font-size: 14px; margin-bottom: 4px; }
 #potencial .cartao .valor { font-size: 17px; white-space: nowrap; }
 .legenda-cat { list-style: none; padding: 0; margin: 4px 0; columns: 2; column-gap: 10px; font-size: 11.5px; }
 .legenda-cat li { break-inside: avoid; margin: 1px 0; }
+
+/* Mapa base (Mapa | Satélite), no canto do mapa */
+.maplibregl-ctrl-group.mapa-base { display: flex; }
+.maplibregl-ctrl-group.mapa-base button { width: auto; height: 29px; padding: 0 10px; font: 600 12px/1 inherit; border: 0; }
+.maplibregl-ctrl-group.mapa-base button + button { border-left: 1px solid #dddddd; }

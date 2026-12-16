@@ -299,6 +299,29 @@ function estiloPoligonos() {
     : ["step", ["zoom"], 0, ZOOM_CONTORNO, 0.6]);
 }
 
+// Mapa base: OpenStreetMap ou satélite (Sentinel-2 sem nuvens)
+class ControleMapaBase {
+  onAdd(m) {
+    this.div = document.createElement("div");
+    this.div.className = "maplibregl-ctrl maplibregl-ctrl-group mapa-base periodo";
+    this.div.setAttribute("role", "group");
+    this.div.setAttribute("aria-label", "Mapa base");
+    this.div.innerHTML = `<button type="button" data-base="osm" aria-pressed="true">Mapa</button>`
+      + `<button type="button" data-base="satelite" aria-pressed="false">Satélite</button>`;
+    this.div.addEventListener("click", (ev) => {
+      const b = ev.target.closest("button");
+      if (!b) return;
+      for (const x of this.div.querySelectorAll("button")) {
+        const ativo = x === b;
+        x.setAttribute("aria-pressed", String(ativo));
+        m.setLayoutProperty(x.dataset.base, "visibility", ativo ? "visible" : "none");
+      }
+    });
+    return this.div;
+  }
+  onRemove() { this.div.remove(); }
+}
+
 function montarMapa(municipios) {
   mapa = new maplibregl.Map({
     container: "mapa",
@@ -309,14 +332,23 @@ function montarMapa(municipios) {
           type: "raster", tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"], tileSize: 256, maxzoom: 19,
           attribution: '© colaboradores do <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
         },
+        // Sentinel-2 sem nuvens de 2025 (EOX), 10 m: licença CC BY-NC-SA 4.0, uso não comercial com atribuição;
+        // acima do z15 o MapLibre amplia os tiles
+        satelite: {
+          type: "raster", tileSize: 256, maxzoom: 15,
+          tiles: ["https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2025_3857/default/g/{z}/{y}/{x}.jpg"],
+          attribution: '<a href="https://cloudless.eox.at">EOxCloudless</a> by EOX IT Services GmbH (contém dados modificados do Copernicus Sentinel de 2025)',
+        },
       },
-      layers: [{ id: "osm", type: "raster", source: "osm", paint: { "raster-saturation": -0.35 } }],
+      layers: [{ id: "osm", type: "raster", source: "osm", paint: { "raster-saturation": -0.35 } },
+        { id: "satelite", type: "raster", source: "satelite", layout: { visibility: "none" } }],
     },
     bounds: R.bbox,
     fitBoundsOptions: { padding: PADDING_ESTADO },
     attributionControl: { compact: true },
   });
   mapa.addControl(new maplibregl.NavigationControl({ visualizePitch: false }), "top-right");
+  mapa.addControl(new ControleMapaBase(), "top-left");
   mapa.addControl(new maplibregl.ScaleControl({ unit: "metric" }), "bottom-right");
 
   mapa.on("load", () => {
