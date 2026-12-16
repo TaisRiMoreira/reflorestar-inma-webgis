@@ -53,6 +53,7 @@ body {
 /* Painel ----------------------------------------------------------------- */
 .painel {
   grid-area: painel;
+  position: relative;
   overflow-y: auto;
   background: var(--surface-1);
   border-right: 1px solid var(--border);
@@ -88,8 +89,9 @@ legend { font-size: 13px; color: var(--text-secondary); font-weight: 600; margin
 .grupo-rotulo { font-weight: 600; }
 .grupo-mod + .grupo-mod { margin-top: 6px; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.chip { cursor: pointer; }
-.chip input { position: absolute; opacity: 0; pointer-events: none; }
+.chip { cursor: pointer; position: relative; }
+/* caixa invisível presa ao chip: sem o position acima, ela ia para a página e criava uma rolagem com faixa branca */
+.chip input { position: absolute; inset: 0; margin: 0; opacity: 0; pointer-events: none; }
 .chip span { display: inline-block; padding: 3px 9px; border: 1px solid var(--axis); border-radius: 999px; font-size: 12px; }
 .chip input:checked + span { background: var(--accent); border-color: var(--accent); color: #ffffff; }
 .chip input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
