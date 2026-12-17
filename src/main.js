@@ -203,7 +203,8 @@ function sincronizarCaixas() {
 // Filtro dos polígonos (expressão do MapLibre), equivalente ao filtro aplicado no resumo
 const nadaSelecionado = () => !estado.modalidades.size || !estado.coortes.size || !estado.status.size;
 function filtroPoligonos() {
-  if (nadaSelecionado()) return ["==", 1, 0];
+  // ["==", 1, 0] seria lido como filtro no formato antigo, rejeitado, e o mapa manteria o filtro anterior
+  if (nadaSelecionado()) return ["literal", false];
   const partes = [];
   if (estado.modalidades.size < R.modalidades.length) {
     partes.push(["in", ["get", "modalidade"], ["literal", [...estado.modalidades]]]);
